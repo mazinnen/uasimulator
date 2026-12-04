@@ -175,3 +175,12 @@ input.wide { width: 100%; }
   .sidecol { width: 200px; }
   :root { --cw: 60px; --ch: 84px; }
 }
+
+/* 自分のPCの画像 */
+.card .cimg { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pbig.hasimg { width: 100%; max-width: 284px; height: auto; aspect-ratio: 5/7; }
+.pbig.hasimg .cimg { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pcard.hasimg .cimg { width: 100%; aspect-ratio: 5/7; object-fit: cover; border-radius: 6px; display: block; }
+.chk { margin-left: 10px; display: inline-flex; gap: 4px; align-items: center; }
+.imgstat td { padding: 2px 12px 2px 0; }
+.modal a { color: var(--accent2); }

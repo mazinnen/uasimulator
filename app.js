@@ -755,6 +755,103 @@ function sampleDeck(title, colors) {
   return list;
 }
 
+// ---------- 自分のPCに保存したカード画像（ブラウザ内だけで使う） ----------
+const IMG = {};
+const IDB_NAME = 'uat_images';
+const IDB_STORE = 'img';
+const IMG_RE = /([A-Z0-9]+-\d+-[A-Z0-9]+)(_p\d+)?\.(png|jpe?g|webp)$/i;
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(IDB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(IDB_STORE);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbAll() {
+  const db = await idbOpen();
+  return new Promise((res) => {
+    const out = {};
+    const req = db.transaction(IDB_STORE).objectStore(IDB_STORE).openCursor();
+    req.onsuccess = () => { const c = req.result; if (c) { out[c.key] = c.value; c.continue(); } else res(out); };
+    req.onerror = () => res(out);
+  });
+}
+async function idbPut(entries) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const st = tx.objectStore(IDB_STORE);
+    for (const [k, v] of entries) st.put(v, k);
+    tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+  });
+}
+async function idbClear() {
+  const db = await idbOpen();
+  return new Promise((res) => { const tx = db.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).clear(); tx.oncomplete = res; tx.onerror = res; });
+}
+async function loadImages() {
+  try {
+    const all = await idbAll();
+    for (const [k, blob] of Object.entries(all)) { if (IMG[k]) URL.revokeObjectURL(IMG[k]); IMG[k] = URL.createObjectURL(blob); }
+  } catch (e) { console.warn('画像を読み込めませんでした', e); }
+}
+/** 圧縮なし／deflate の ZIP から画像を取り出す */
+async function unzipImages(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('ZIPファイルとして読めません');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const out = [];
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + elen + clen;
+    const m = name.split('/').pop().match(IMG_RE);
+    if (!m || m[2]) continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+    let data = buf.slice(start, start + csize);
+    if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else if (method !== 0) continue;
+    const ext = m[3].toLowerCase();
+    out.push([m[1].toUpperCase(), new Blob([data], { type: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg' })]);
+  }
+  return out;
+}
+async function importImages(fileList) {
+  const entries = [];
+  for (const f of fileList) {
+    try {
+      if (/\.zip$/i.test(f.name)) { entries.push(...await unzipImages(f)); continue; }
+      const m = f.name.match(IMG_RE);
+      if (m && !m[2]) entries.push([m[1].toUpperCase(), f]);
+    } catch (e) { toast(`${f.name}：${e.message}`); }
+  }
+  if (!entries.length) { toast('カード番号の付いた画像が見つかりませんでした（例：UPD-1-001.png）'); return; }
+  try { await idbPut(entries); } catch (e) { toast('ブラウザに保存できませんでした：' + e.message); return; }
+  await loadImages();
+  S.opts.useImg = true; saveOpts();
+  const known = entries.filter(([k]) => DB[k]).length;
+  toast(`画像を${entries.length}枚読み込みました（登録済みカード${known}種）`);
+  render();
+}
+function saveOpts() { try { localStorage.setItem(LS_OPTS, JSON.stringify({ useImg: S.opts.useImg })); } catch { /* noop */ } }
+function imgSrc(d) { return d && S.opts.useImg && IMG[d.id] ? IMG[d.id] : ''; }
+function imageStats() {
+  return window.UA_DATA.titles.map((t) => {
+    const ids = Object.values(DB).filter((d) => d.title === t.code);
+    return { name: t.name, have: ids.filter((d) => IMG[d.id]).length, total: ids.length };
+  });
+}
+
 // ---------- 描画 ----------
 function imgOf(d) { return d?.images?.[0] || ''; }
 const TRIG_SHORT = { act: 'アクティブ', drw: 'ドロー', raid: 'レイド', col: 'カラー', get: 'ゲット', fin: 'ファイナル', sp: 'スペシャル' };
@@ -772,10 +869,14 @@ function textFace(d) {
     ${d.trigger ? `<div class="tt">${TRIG_SHORT[d.trigger] || ''}</div>` : ''}
   </div>`;
 }
+function faceOf(d) {
+  const src = imgSrc(d);
+  return src ? `<img class="cimg" src="${src}" alt="${esc(d.name)}" draggable="false">` : textFace(d);
+}
 function cardFace(c, cls = '') {
   if (!c || c.hidden) return `<div class="card back ${cls}"></div>`;
   const d = def(c);
-  return `<div class="card ${cls}" data-uid="${esc(c.uid)}" data-id="${esc(c.id)}" title="${esc(d?.name || '')}">${textFace(d)}</div>`;
+  return `<div class="card ${cls}" data-uid="${esc(c.uid)}" data-id="${esc(c.id)}" title="${esc(d?.name || '')}">${faceOf(d)}</div>`;
 }
 function stackHTML(seat, st, line) {
   const t = topCard(st);
@@ -1004,6 +1105,7 @@ function headerHTML() {
   const solo = !online();
   return `
     <button data-a="decks">デッキ</button>
+    <button data-a="images">画像${Object.keys(IMG).length ? `（${S.opts.useImg ? 'ON' : 'OFF'}）` : ''}</button>
     ${solo ? `<button data-a="host">ルームを作る</button><button data-a="joinmodal">ルームに入る</button>` : `<span class="room">ルーム <b>${esc(S.room)}</b> ${S.connected ? '<span class="ok">接続中</span>' : '<span class="ng">待機中</span>'}</span><button data-a="room">招待リンク</button><button data-a="leave">退室</button>`}
     ${solo ? `<button data-a="switch">操作側を入れ替え（今：${esc(seatName(S.ctrl))}）</button>` : ''}
     <button data-a="undo" title="Ctrl+Z">元に戻す</button>
@@ -1028,7 +1130,7 @@ function renderPreview() {
   const d = S.preview ? DB[S.preview] : null;
   if (!d) return;
   const kw = Object.entries(d.kws).map(([k, v]) => ({ raid: `レイド〈${v}〉`, imp: `インパクト(${v})`, dmg: `ダメージ(${v})`, noimp: 'インパクト無効', step: 'ステップ', snipe: '狙い撃ち', atk2: '2回アタック', blk2: '2回ブロック' }[k] || k));
-  el.innerHTML = `<div class="pbig">${textFace(d)}</div>
+  el.innerHTML = `<div class="pbig ${imgSrc(d) ? 'hasimg' : ''}">${faceOf(d)}</div>
     <div class="pinfo"><b>${esc(d.name)}</b> <small>${esc(d.no)} ${esc(d.rarity)}</small><br>
     ${esc(d.type)}／<span style="color:${COLOR_HEX[d.color] || '#888'}">${esc(COLOR_JA[d.color] || '無')}</span>
     必要エナジー${d.need}／AP${d.ap}${d.typeCode === 'C' ? `／BP${d.bp}` : ''}／発生エナジー${d.gen.map((g) => COLOR_JA[g]).join('') || '-'}${d.genPlus ? '＋条件' : ''}
@@ -1183,6 +1285,21 @@ function renderModal() {
     html = `<h2>エナジーLがいっぱいです</h2><p>どれを場外に置いて登場させますか？</p><div class="zonegrid">${side.energy.map((st) => `<div class="zcard">${cardFace(topCard(st))}<div class="zbtns"><button data-a="replace" data-v="${esc(st.uid)}">これを場外へ</button></div></div>`).join('')}</div>`;
   } else if (m.type === 'decks') {
     html = deckModalHTML(m);
+  } else if (m.type === 'images') {
+    const stats = imageStats();
+    html = `<h2>カード画像（自分のPCの画像を使う）</h2>
+      <p>公式サイトのカード画像は、公式サイトの設定で他のサイトから直接表示できません。自分のPCに保存した画像を読み込むと、このブラウザの中だけで画像表示になります（GitHubや対戦相手には送られません）。</p>
+      <ol>
+        <li>PCのChromeで <a href="https://www.unionarena-tcg.com/jp/cardlist/" target="_blank" rel="noopener">公式カードリスト</a> を開き、F12 →「Console」に <a href="tools/save-images.js" target="_blank" rel="noopener">tools/save-images.js</a> の中身を貼り付けて Enter（最後の行のタイトル名を書き換えると他の作品も保存できます）</li>
+        <li>ダウンロードされた <b>ua-images-○○○.zip</b> を下の「ZIPを読み込む」で選ぶ（解凍した画像フォルダでもOK）</li>
+      </ol>
+      <p><button class="primary" data-a="imgzip">ZIPを読み込む</button> <button data-a="imgdir">画像フォルダを読み込む</button>
+      <label class="chk"><input type="checkbox" data-a="imgtoggle" ${S.opts.useImg ? 'checked' : ''}> 画像で表示する</label></p>
+      <table class="imgstat">${stats.map((t) => `<tr><td>${esc(t.name)}</td><td>${t.have} / ${t.total}</td></tr>`).join('')}</table>
+      <p class="muted">画像はこのブラウザ（IndexedDB）に保存されます。別のPC・ブラウザでは読み込み直してください。保存した画像は自分で使うだけにして、公開しないでください。</p>
+      <p><button data-a="imgclear">保存した画像をすべて消す</button></p>
+      <input type="file" id="img-zip" accept=".zip,image/*" multiple hidden>
+      <input type="file" id="img-dir" webkitdirectory multiple hidden>`;
   } else if (m.type === 'dice') {
     html = `<h2>サイコロ</h2><p class="dice">${m.v}</p>`;
   }
@@ -1242,7 +1359,7 @@ function deckModalHTML(m) {
         ${sel('sort', [['id', '番号順'], ['need', 'エナジー順']])}
         <input data-f="q" value="${esc(f.q || '')}" placeholder="名前・特徴・効果・番号">
       </div>
-      <div class="pool">${pool.map((d) => `<div class="pcard" data-add="${d.id}" title="${esc(d.effect || d.name)}">${textFace(d)}${list[d.id] ? `<b class="cnt">${list[d.id]}</b>` : ''}<span class="pe">${esc((d.effect || '（効果なし）').replace(/\n/g, ' '))}</span></div>`).join('') || '<p class="muted">該当するカードがありません</p>'}</div>
+      <div class="pool">${pool.map((d) => `<div class="pcard ${imgSrc(d) ? 'hasimg' : ''}" data-add="${d.id}" title="${esc(d.effect || d.name)}">${faceOf(d)}${list[d.id] ? `<b class="cnt">${list[d.id]}</b>` : ''}<span class="pe">${esc((d.effect || '（効果なし）').replace(/\n/g, ' '))}</span></div>`).join('') || '<p class="muted">該当するカードがありません</p>'}</div>
     </div>
     <div class="decklist">
       <div class="checks">${checks.map((c) => `<div class="${c.ok ? 'ok' : 'ng'}">${c.ok ? '✓' : '✗'} ${esc(c.text)}</div>`).join('')}</div>
@@ -1290,6 +1407,14 @@ function handleAction(a, el) {
   const m = S.modal;
   switch (a) {
     case 'decks': openDecks(); break;
+    case 'images': openModal({ type: 'images' }); break;
+    case 'imgzip': $('#img-zip')?.click(); break;
+    case 'imgdir': $('#img-dir')?.click(); break;
+    case 'imgtoggle': return;
+    case 'imgclear':
+      if (!confirm('このブラウザに保存したカード画像をすべて消しますか？')) return;
+      idbClear().then(() => { for (const k of Object.keys(IMG)) { URL.revokeObjectURL(IMG[k]); delete IMG[k]; } toast('画像を消しました'); render(); });
+      break;
     case 'help': openModal({ type: 'help' }); break;
     case 'closemodal':
       if (m?.type === 'look') return;
@@ -1365,7 +1490,8 @@ function handleAction(a, el) {
 function onBoardClick(e) {
   if (e.target.matches('[data-overlay]')) { if (S.modal?.type !== 'look') closeModal(); return; }
   const btn = e.target.closest('[data-a]');
-  if (btn && !btn.disabled) { e.preventDefault(); handleAction(btn.dataset.a, btn); return; }
+  if (btn && btn.tagName === 'INPUT') return;
+  if (btn && !btn.disabled && btn.tagName !== 'A') { e.preventDefault(); handleAction(btn.dataset.a, btn); return; }
   if (e.target.closest('#modal-root')) return;
   closeMenu();
   const stEl = e.target.closest('[data-stack]');
@@ -1464,6 +1590,8 @@ function onHover(e) {
 
 function init() {
   try { Object.assign(S.opts, JSON.parse(localStorage.getItem(LS_OPTS)) || {}); } catch { /* noop */ }
+  if (S.opts.useImg === undefined) S.opts.useImg = true;
+  loadImages().then(() => render());
   S.opts.autoSwitch = true;
   document.addEventListener('click', (e) => {
     if (e.target.closest('#menu')) return;
@@ -1480,6 +1608,8 @@ function init() {
       if (d) { side.deckList = d.list; side.deckName = d.name; } else { side.deckList = null; side.deckName = ''; }
       commit();
     }
+    if (e.target.matches('[data-a="imgtoggle"]')) { S.opts.useImg = e.target.checked; saveOpts(); render(); return; }
+    if (e.target.id === 'img-zip' || e.target.id === 'img-dir') { const files = [...e.target.files]; e.target.value = ''; importImages(files); return; }
     const l = e.target.closest('[data-deckload]');
     if (l && S.modal?.type === 'decks') {
       const d = loadDecks()[Number(l.value)];
