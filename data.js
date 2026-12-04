@@ -35,10 +35,13 @@ window.UA_DATA = (() => {
         genPlus: String(gen || '').includes('+'),
         trigger: trig || '', triggerName: trig ? TRIGGER[trig]?.name || trig : '',
         triggerText: trig === 'col' ? t.colTrigger[color] || '' : TRIGGER[trig]?.text || '',
-        kws, attr: attr || '',
+        kws, attr: attr || '', effect: '',
         images: [img(0), ...String(images || '').split('').filter(Boolean).map((n) => img(Number(n)))],
       };
     }
   }
-  return { addTitle, titles, cards, TRIGGER };
+  function addText(prefix, map) {
+    for (const [k, v] of Object.entries(map)) if (cards[prefix + k]) cards[prefix + k].effect = String(v).replace(/¶/g, '\n');
+  }
+  return { addTitle, addText, titles, cards, TRIGGER };
 })();

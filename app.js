@@ -757,10 +757,25 @@ function sampleDeck(title, colors) {
 
 // ---------- 描画 ----------
 function imgOf(d) { return d?.images?.[0] || ''; }
+const TRIG_SHORT = { act: 'アクティブ', drw: 'ドロー', raid: 'レイド', col: 'カラー', get: 'ゲット', fin: 'ファイナル', sp: 'スペシャル' };
+/** 画像を使わない文字のカード面（公式サイトの画像は他サイトから表示できないため） */
+function textFace(d) {
+  if (!d) return '<div class="tf"><div class="tn">？</div></div>';
+  const col = COLOR_HEX[d.color] || '#777';
+  const gen = d.gen.map((g) => `<i style="background:${COLOR_HEX[g] || '#777'}"></i>`).join('') + (d.genPlus ? '<i class="plus">+</i>' : '');
+  const kw = [d.kws.raid ? 'レイド' : '', d.kws.imp ? `衝${d.kws.imp}` : '', d.kws.dmg ? `ダ${d.kws.dmg}` : '', d.kws.noimp ? '衝無' : '', d.kws.step ? 'ステ' : '', d.kws.snipe ? '狙' : '', d.kws.atk2 ? '2A' : '', d.kws.blk2 ? '2B' : ''].filter(Boolean).join(' ');
+  return `<div class="tf t${d.typeCode}" style="--c:${col}">
+    <div class="th"><b>${d.need}</b><span>AP${d.ap}</span></div>
+    <div class="tn">${esc(d.name)}</div>
+    ${kw ? `<div class="tk">${esc(kw)}</div>` : ''}
+    <div class="tb">${d.typeCode === 'C' ? `<b>${d.bp}</b>` : `<small>${esc(d.type)}</small>`}<span class="tg">${gen}</span></div>
+    ${d.trigger ? `<div class="tt">${TRIG_SHORT[d.trigger] || ''}</div>` : ''}
+  </div>`;
+}
 function cardFace(c, cls = '') {
   if (!c || c.hidden) return `<div class="card back ${cls}"></div>`;
   const d = def(c);
-  return `<div class="card ${cls}" data-uid="${esc(c.uid)}" data-id="${esc(c.id)}" title="${esc(d?.name || '')}"><img src="${esc(imgOf(d))}" alt="" loading="lazy" draggable="false" onerror="this.remove()"><span class="cname">${esc(d?.name || '')}</span></div>`;
+  return `<div class="card ${cls}" data-uid="${esc(c.uid)}" data-id="${esc(c.id)}" title="${esc(d?.name || '')}">${textFace(d)}</div>`;
 }
 function stackHTML(seat, st, line) {
   const t = topCard(st);
@@ -1013,13 +1028,15 @@ function renderPreview() {
   const d = S.preview ? DB[S.preview] : null;
   if (!d) return;
   const kw = Object.entries(d.kws).map(([k, v]) => ({ raid: `レイド〈${v}〉`, imp: `インパクト(${v})`, dmg: `ダメージ(${v})`, noimp: 'インパクト無効', step: 'ステップ', snipe: '狙い撃ち', atk2: '2回アタック', blk2: '2回ブロック' }[k] || k));
-  el.innerHTML = `<img src="${esc(imgOf(d))}" alt="${esc(d.name)}">
+  el.innerHTML = `<div class="pbig">${textFace(d)}</div>
     <div class="pinfo"><b>${esc(d.name)}</b> <small>${esc(d.no)} ${esc(d.rarity)}</small><br>
     ${esc(d.type)}／<span style="color:${COLOR_HEX[d.color] || '#888'}">${esc(COLOR_JA[d.color] || '無')}</span>
     必要エナジー${d.need}／AP${d.ap}${d.typeCode === 'C' ? `／BP${d.bp}` : ''}／発生エナジー${d.gen.map((g) => COLOR_JA[g]).join('') || '-'}${d.genPlus ? '＋条件' : ''}
     ${kw.length ? `<br>キーワード：${esc(kw.join('・'))}` : ''}
     ${d.attr ? `<br>特徴：${esc(d.attr)}` : ''}
-    ${d.trigger ? `<br>トリガー：<b>${esc(d.triggerName)}</b> ${esc(d.triggerText)}` : ''}</div>`;
+    ${d.trigger ? `<br>トリガー：<b>${esc(d.triggerName)}</b> ${esc(d.triggerText)}` : ''}</div>
+    ${d.effect ? `<div class="peff">${esc(d.effect).replace(/\n/g, '<br>')}</div>` : ''}
+    <div class="plink"><a href="https://www.unionarena-tcg.com/jp/cardlist/detail.php?card_no=${encodeURIComponent(d.no)}" target="_blank" rel="noopener">公式カードリストで画像を見る ↗</a></div>`;
 }
 
 // ---------- メニュー ----------
@@ -1188,7 +1205,7 @@ function helpHTML() {
   <h3>オンライン対戦</h3>
   <p>「ルームを作る」→ 招待リンクを相手に送る。相手の手札・山札・ライフの中身は送られません。相手の場への効果（スペシャルトリガーの退場など）は、相手のブラウザで自動的に反映されます。</p>
   <p>カードの右クリック・クリックでメニュー、ドラッグで移動もできます。Ctrl+Zで元に戻す（自分の盤面のみ）。</p>
-  <p class="muted">非公式のファンツールです。UNION ARENA に関する権利は各権利者に帰属します。カード画像は公式サイトのものを表示しています。</p>`;
+  <p class="muted">非公式のファンツールです。UNION ARENA に関する権利は各権利者に帰属します。公式サイトのカード画像は他のサイトから表示できないため、カードは文字で表示しています（右のパネルから公式カードリストを開けます）。</p>`;
 }
 
 // ---------- デッキ編集 ----------
@@ -1199,7 +1216,7 @@ function deckModalHTML(m) {
   const list = m.list;
   const pool = Object.values(DB).filter((d) => d.title === f.title
     && (!f.color || d.color === f.color) && (!f.type || d.typeCode === f.type)
-    && (!f.trig || d.trigger === f.trig) && (!f.q || d.name.includes(f.q) || d.attr.includes(f.q) || d.id.includes(f.q.toUpperCase())));
+    && (!f.trig || d.trigger === f.trig) && (!f.q || d.name.includes(f.q) || d.attr.includes(f.q) || d.effect.includes(f.q) || d.id.includes(f.q.toUpperCase())));
   pool.sort((a, b) => (f.sort === 'need' ? a.need - b.need || a.id.localeCompare(b.id) : a.id.localeCompare(b.id)));
   const checks = checkDeck(list);
   const entries = Object.entries(list).filter(([, n]) => n > 0).map(([id, n]) => ({ d: DB[id], n })).filter((e) => e.d)
@@ -1223,9 +1240,9 @@ function deckModalHTML(m) {
         ${sel('type', [['', '全種類'], ['C', 'キャラ'], ['E', 'イベント'], ['F', 'フィールド']])}
         ${sel('trig', [['', 'トリガー全て'], ...Object.entries(window.UA_DATA.TRIGGER).map(([k, v]) => [k, v.name])])}
         ${sel('sort', [['id', '番号順'], ['need', 'エナジー順']])}
-        <input data-f="q" value="${esc(f.q || '')}" placeholder="名前・特徴・番号">
+        <input data-f="q" value="${esc(f.q || '')}" placeholder="名前・特徴・効果・番号">
       </div>
-      <div class="pool">${pool.map((d) => `<div class="pcard" data-add="${d.id}" title="${esc(d.name)}"><img src="${esc(imgOf(d))}" loading="lazy" alt="${esc(d.name)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg',textContent:this.alt}))">${list[d.id] ? `<b class="cnt">${list[d.id]}</b>` : ''}<span>${COLOR_JA[d.color] || ''}${d.need} AP${d.ap}${d.typeCode === 'C' ? ' ' + d.bp : ''}${d.trigger ? ' ' + d.triggerName : ''}</span></div>`).join('') || '<p class="muted">該当するカードがありません</p>'}</div>
+      <div class="pool">${pool.map((d) => `<div class="pcard" data-add="${d.id}" title="${esc(d.effect || d.name)}">${textFace(d)}${list[d.id] ? `<b class="cnt">${list[d.id]}</b>` : ''}<span class="pe">${esc((d.effect || '（効果なし）').replace(/\n/g, ' '))}</span></div>`).join('') || '<p class="muted">該当するカードがありません</p>'}</div>
     </div>
     <div class="decklist">
       <div class="checks">${checks.map((c) => `<div class="${c.ok ? 'ok' : 'ng'}">${c.ok ? '✓' : '✗'} ${esc(c.text)}</div>`).join('')}</div>
