@@ -497,9 +497,9 @@ function passTurn() {
 }
 
 // ---------- カードの使用（登場・レイド・イベント） ----------
-function playCheck(seat, d) {
+function playCheck(seat, d, ap = d.ap) {
   const probs = [];
-  if (activeAP(seat) < d.ap) probs.push(`AP不足（必要${d.ap} / アクティブ${activeAP(seat)}）`);
+  if (activeAP(seat) < ap) probs.push(`AP不足（必要${ap} / アクティブ${activeAP(seat)}）`);
   if (!energyOk(seat, d)) probs.push(`エナジー不足（必要 ${COLOR_JA[d.color] || ''}${d.need} / 現在${energyOf(seat)[d.color] || 0}）`);
   const g = S.game;
   if (!(g.started && g.turnPlayer === seat && g.phase === 'main')) probs.push('自分のメインフェイズではありません');
@@ -511,18 +511,20 @@ function raidTargets(seat, d) {
   const side = S.sides[seat];
   return [...side.front, ...side.energy].filter((st) => topDef(st)?.name === name && topDef(st)?.typeCode === 'C');
 }
-/** 手札のカードを使う。method: normal / raid:<stackUid> / replace:<stackUid> */
-function playCard(seat, uid, method = 'normal', payAP = true) {
+/** 手札のカードを使う。method: normal / raid:<stackUid> / replace:<stackUid>。apPay：支払うAP（省略時はカードの消費AP） */
+function playCard(seat, uid, method = 'normal', apPay = null) {
   const side = S.sides[seat];
   const loc = locate(seat, uid);
   if (!loc || loc.kind !== 'card') return;
   const d = def(loc.card);
   if (!d) return;
-  if (payAP) restAP(seat, d.ap);
+  const ap = apPay === null ? d.ap : apPay;
+  const paid = restAP(seat, ap);
+  const payAP = paid;
   if (d.typeCode === 'E') {
     takeCard(seat, uid);
     side.zones.trash.push(loc.card);
-    log(`${seatName(seat)}：イベント「${d.name}」を使用（AP${payAP ? d.ap : 0}）。効果を処理してください`);
+    log(`${seatName(seat)}：イベント「${d.name}」を使用（AP${payAP}）。効果を処理してください`);
     return;
   }
   if (method.startsWith('raid:')) {
@@ -532,7 +534,7 @@ function playCard(seat, uid, method = 'normal', payAP = true) {
     target.stack.cards.push(loc.card);
     target.stack.rest = false;
     target.stack.tmp = null; target.stack.bpMod = 0; target.stack.kws = {}; target.stack.enMod = 0;
-    log(`${seatName(seat)}：${d.name}を〈${d.kws.raid}〉にレイド（アクティブ）。【登場時】があれば処理してください`);
+    log(`${seatName(seat)}：${d.name}を${cardName(target.stack.cards[target.stack.cards.length - 2])}にレイド（アクティブ／AP${payAP}）。【登場時】があれば処理してください`);
     if (target.line === 'energy' && side.front.length < LINE_MAX) {
       S.pick = { kind: 'raidMove', seat, uid: target.stack.uid };
     }
@@ -542,7 +544,7 @@ function playCard(seat, uid, method = 'normal', payAP = true) {
   if (side.energy.length >= LINE_MAX) { toast('エナジーLに空きがありません'); side.zones.hand.push(takeCard(seat, uid)); return; }
   takeCard(seat, uid);
   putCards(seat, [loc.card], 'energy', { rest: true });
-  log(`${seatName(seat)}：${d.name}を登場（エナジーL・レスト／AP${payAP ? d.ap : 0}）${d.typeCode === 'C' ? '。【登場時】があれば処理してください' : ''}`);
+  log(`${seatName(seat)}：${d.name}を登場（エナジーL・レスト／AP${payAP}）${d.typeCode === 'C' ? '。【登場時】があれば処理してください' : ''}`);
 }
 
 // ---------- アタック・ブロック・バトル ----------
@@ -1129,8 +1131,13 @@ function renderPreview() {
   const el = $('#preview');
   const d = S.preview ? DB[S.preview] : null;
   if (!d) return;
+  el.innerHTML = cardDetailHTML(d);
+  const dd = $('#deck-detail');
+  if (dd) dd.innerHTML = cardDetailHTML(d);
+}
+function cardDetailHTML(d) {
   const kw = Object.entries(d.kws).map(([k, v]) => ({ raid: `レイド〈${v}〉`, imp: `インパクト(${v})`, dmg: `ダメージ(${v})`, noimp: 'インパクト無効', step: 'ステップ', snipe: '狙い撃ち', atk2: '2回アタック', blk2: '2回ブロック' }[k] || k));
-  el.innerHTML = `<div class="pbig ${imgSrc(d) ? 'hasimg' : ''}">${faceOf(d)}</div>
+  return `<div class="pbig ${imgSrc(d) ? 'hasimg' : ''}">${faceOf(d)}</div>
     <div class="pinfo"><b>${esc(d.name)}</b> <small>${esc(d.no)} ${esc(d.rarity)}</small><br>
     ${esc(d.type)}／<span style="color:${COLOR_HEX[d.color] || '#888'}">${esc(COLOR_JA[d.color] || '無')}</span>
     必要エナジー${d.need}／AP${d.ap}${d.typeCode === 'C' ? `／BP${d.bp}` : ''}／発生エナジー${d.gen.map((g) => COLOR_JA[g]).join('') || '-'}${d.genPlus ? '＋条件' : ''}
@@ -1142,7 +1149,9 @@ function renderPreview() {
 }
 
 // ---------- メニュー ----------
+const menuPos = { x: 0, y: 0 };
 function openMenu(x, y, title, items) {
+  menuPos.x = x; menuPos.y = y;
   const m = $('#menu');
   m.innerHTML = `<div class="mt">${esc(title)}</div>` + items.map((it, i) => it === '-' ? '<hr>' : `<button data-mi="${i}" ${it.disabled ? 'disabled' : ''} class="${it.cls || ''}">${esc(it.label)}</button>`).join('');
   m.hidden = false;
@@ -1201,8 +1210,9 @@ function handMenu(seat, uid) {
     const label = d.typeCode === 'E' ? '使用する' : '登場させる';
     items.push({ label: `${label}（AP${d.ap}・${COLOR_JA[d.color] || ''}${d.need}）${probs.length ? ' ⚠' : ''}`, cls: 'primary', fn: () => tryPlay(seat, uid) });
     if (d.typeCode === 'C' && d.kws.raid) {
-      for (const st of raidTargets(seat, d)) items.push({ label: `レイド → ${cardName(topCard(st))}${probs.length ? ' ⚠' : ''}`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + st.uid) });
+      for (const st of raidTargets(seat, d)) items.push(...raidItems(seat, uid, st.uid, `レイド → ${cardName(topCard(st))}`));
     }
+    if (d.ap > 0) items.push({ label: `APを減らして${label}…`, fn: () => openMenu(menuPos.x, menuPos.y, `${d.name}：支払うAP`, apChoiceItems(seat, uid, 'normal')) });
   }
   items.push('-');
   items.push({ label: 'コストを払わずエナジーLへ（効果で登場）', fn: act(() => { if (S.sides[seat].energy.length >= LINE_MAX) return toast('エナジーLに空きがありません'); takeCard(seat, uid); putCards(seat, [loc.card], 'energy', { rest: true }); log(`${seatName(seat)}：${d.name}をエナジーLに登場（効果）`); }) });
@@ -1214,17 +1224,33 @@ function handMenu(seat, uid) {
   items.push({ label: '相手に公開する／やめる', fn: act(() => { loc.card.revealed = !loc.card.revealed; log(`${seatName(seat)}：手札の${d.name}を${loc.card.revealed ? '公開' : '非公開に'}`); }) });
   return items;
 }
-function tryPlay(seat, uid, method = 'normal') {
-  const loc = locate(seat, uid);
-  const d = def(loc.card);
+/** レイドのメニュー項目（消費APどおり／APを減らす） */
+function raidItems(seat, uid, targetUid, label) {
+  const d = def(locate(seat, uid)?.card);
+  if (!d) return [];
   const probs = playCheck(seat, d);
+  const items = [{ label: `${label}（AP${d.ap}）${probs.length ? ' ⚠' : ''}`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid) }];
+  for (let ap = d.ap - 1; ap >= 0; ap--) items.push({ label: `${label}（AP${ap}・コスト軽減）`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid, ap) });
+  return items;
+}
+function apChoiceItems(seat, uid, method) {
+  const d = def(locate(seat, uid)?.card);
+  const items = [];
+  for (let ap = d.ap - 1; ap >= 0; ap--) items.push({ label: `AP${ap}を支払う`, cls: 'primary', fn: () => tryPlay(seat, uid, method, ap) });
+  return items;
+}
+function tryPlay(seat, uid, method = 'normal', apPay = null) {
+  const loc = locate(seat, uid);
+  if (!loc) return;
+  const d = def(loc.card);
+  const probs = playCheck(seat, d, apPay === null ? d.ap : apPay);
   if (probs.length && !confirm(`${probs.join('\n')}\n\nそれでも${d.typeCode === 'E' ? '使用' : '登場'}しますか？（AP不足の場合は払える分だけ払います）`)) return;
   const side = S.sides[seat];
   if (method === 'normal' && d.typeCode !== 'E' && side.energy.length >= LINE_MAX) {
-    openModal({ type: 'replace', seat, uid });
+    openModal({ type: 'replace', seat, uid, apPay });
     return;
   }
-  act(() => playCard(seat, uid, method))();
+  act(() => playCard(seat, uid, method, apPay))();
 }
 function pileMenu(seat, zone) {
   const side = S.sides[seat];
@@ -1361,6 +1387,7 @@ function deckModalHTML(m) {
       </div>
       <div class="pool">${pool.map((d) => `<div class="pcard ${imgSrc(d) ? 'hasimg' : ''}" data-add="${d.id}" title="${esc(d.effect || d.name)}">${faceOf(d)}${list[d.id] ? `<b class="cnt">${list[d.id]}</b>` : ''}<span class="pe">${esc((d.effect || '（効果なし）').replace(/\n/g, ' '))}</span></div>`).join('') || '<p class="muted">該当するカードがありません</p>'}</div>
     </div>
+    <div class="deckdetail" id="deck-detail">${S.preview && DB[S.preview] ? cardDetailHTML(DB[S.preview]) : '<p class="muted">カードにマウスを乗せると、ここに大きく表示されます</p>'}</div>
     <div class="decklist">
       <div class="checks">${checks.map((c) => `<div class="${c.ok ? 'ok' : 'ng'}">${c.ok ? '✓' : '✗'} ${esc(c.text)}</div>`).join('')}</div>
       <div class="curve">${(() => { const cs = [0, 1, 2, 3, 4, 5, 6, 7].map((n) => entries.filter((e) => Math.min(e.d.need, 7) === n).reduce((a, e) => a + e.n, 0)); const mx = Math.max(1, ...cs); return cs.map((c, n) => `<div><i style="height:${Math.round((c / mx) * 56)}px"></i><span>${n === 7 ? '7+' : n}</span><small>${c}</small></div>`).join(''); })()}</div>
@@ -1371,7 +1398,14 @@ function deckModalHTML(m) {
 function bindDeckModal(m) {
   const root = $('#modal-root');
   root.querySelectorAll('[data-f]').forEach((el) => {
-    el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => {
+    let composing = false;
+    if (el.tagName === 'INPUT') {
+      el.addEventListener('compositionstart', () => { composing = true; });
+      el.addEventListener('compositionend', () => { composing = false; el.dispatchEvent(new Event('input')); });
+    }
+    el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', (ev) => {
+      if (composing || ev.isComposing) return; // 日本語の変換中は検索しない
+      if (m.f[el.dataset.f] === el.value) return;
       m.f[el.dataset.f] = el.value;
       const pos = el.tagName === 'INPUT' ? el.selectionStart : null;
       renderModal();
@@ -1458,7 +1492,7 @@ function handleAction(a, el) {
     case 'lookdone': case 'lookbottom': act(() => { const s = m.seat; const side = S.sides[s]; const rest = side.zones.look.splice(0); if (rest.length) { putCards(s, rest, a === 'lookdone' ? 'deckTop' : 'deckBottom'); log(`${seatName(s)}：残り${rest.length}枚を山札の${a === 'lookdone' ? '上' : '下'}へ`); } S.modal = null; })(); break;
     case 'zoneto': act(() => { const s = m.seat; const c = takeCard(s, el.dataset.uid); if (c) { if (v === 'energy' && S.sides[s].energy.length >= LINE_MAX) { S.sides[s].zones[m.zone].push(c); return toast('エナジーLに空きがありません'); } putCards(s, [c], v, { rest: true }); log(`${seatName(s)}：${ZONE_LABEL[m.zone]}の${cardName(c)}を${{ hand: '手札', deckTop: '山札の上', deckBottom: '山札の下', trash: '場外', remove: 'リムーブ', energy: 'エナジーL' }[v]}へ`); } })(); break;
     case 'underto': act(() => { const s = m.seat; const c = takeCard(s, el.dataset.uid); if (c) { putCards(s, [c], v); log(`${seatName(s)}：重なっていた${cardName(c)}を${v === 'hand' ? '手札' : '場外'}へ`); } })(); break;
-    case 'replace': { const { seat: s, uid } = m; S.modal = null; act(() => playCard(s, uid, 'replace:' + v))(); break; }
+    case 'replace': { const { seat: s, uid, apPay } = m; S.modal = null; act(() => playCard(s, uid, 'replace:' + v, apPay ?? null))(); break; }
     // デッキ編集
     case 'decksave': {
       const name = (m.name || '').trim() || '無題のデッキ';
@@ -1571,6 +1605,22 @@ function onDrop(e) {
   if (!drag || !z) return;
   e.preventDefault();
   const d = drag; drag = null;
+  // 手札のカードを場のキャラに重ねてドロップ → レイド
+  const stEl = e.target.closest('[data-stack]');
+  if (d.card && stEl && Number(stEl.dataset.seat) === d.seat) {
+    const target = locate(d.seat, stEl.dataset.stack);
+    const hc = locate(d.seat, d.card);
+    const hd = def(hc?.card);
+    if (target?.kind === 'stack' && hd) {
+      const items = [];
+      const tName = cardName(topCard(target.stack));
+      if (hd.kws.raid && hd.kws.raid === topDef(target.stack)?.name) items.push(...raidItems(d.seat, d.card, target.stack.uid, `${tName}にレイド`));
+      else if (hd.typeCode === 'C') items.push({ label: `（〈${tName}〉は${hd.kws.raid ? `レイド先〈${hd.kws.raid}〉と違います` : 'レイドできません'}）`, disabled: true, fn: () => {} });
+      items.push({ label: '上に重ねるだけ（手動・コストなし）', fn: act(() => { const c = takeCard(d.seat, d.card); const t = locate(d.seat, target.stack.uid); if (c && t) { t.stack.cards.push(c); log(`${seatName(d.seat)}：${cardName(c)}を${tName}に重ねました（手動）`); } }) });
+      openMenu(e.clientX, e.clientY, hd.name, items);
+      return;
+    }
+  }
   const to = z.dataset.drop === 'deck' ? 'deckTop' : z.dataset.drop;
   act(() => {
     if (d.stack) { const name = cardName(topCard(locate(d.seat, d.stack).stack)); if (moveStack(d.seat, d.stack, to)) log(`${seatName(d.seat)}：${name}を${ZONE_LABEL[to] || '山札の上'}へ`); }

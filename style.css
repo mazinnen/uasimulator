@@ -150,7 +150,11 @@ input.wide { width: 100%; }
 
 /* デッキ編集 */
 .deckbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
-.deckwrap { display: grid; grid-template-columns: 1fr 340px; gap: 10px; flex: 1; min-height: 0; }
+.deckwrap { display: grid; grid-template-columns: 1fr 280px 320px; gap: 10px; flex: 1; min-height: 0; }
+.deckdetail { overflow-y: auto; background: #151a26; border-radius: 8px; padding: 10px; font-size: 12px; }
+.deckdetail .pbig { width: 200px; height: 280px; font-size: 22px; }
+.deckdetail .pbig.hasimg { width: 100%; max-width: 260px; height: auto; }
+@media (max-width: 1250px) { .deckwrap { grid-template-columns: 1fr 240px 280px; } .deckdetail .pbig { width: 170px; height: 238px; font-size: 19px; } }
 .deckpool { display: flex; flex-direction: column; min-height: 0; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
 .pool { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; overflow-y: auto; padding-right: 4px; align-content: start; }
