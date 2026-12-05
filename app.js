@@ -1103,9 +1103,13 @@ function pickHTML() {
   if (p.kind === 'raidMove') return `<div class="prompt">レイドしたキャラをフロントLに移動しますか？ <button class="primary" data-a="raidmove" data-v="1">移動する</button><button data-a="raidmove" data-v="0">エナジーLのまま</button></div>`;
   return '';
 }
+const isMobile = () => window.matchMedia('(max-width: 760px)').matches;
 function headerHTML() {
   const solo = !online();
   return `
+    <button class="mob-only" data-a="mobmenu">≡ メニュー</button>
+    <button class="mob-only" data-a="undo">元に戻す</button>
+    <span class="hc-more">
     <button data-a="decks">デッキ</button>
     <button data-a="images">画像${Object.keys(IMG).length ? `（${S.opts.useImg ? 'ON' : 'OFF'}）` : ''}</button>
     ${solo ? `<button data-a="host">ルームを作る</button><button data-a="joinmodal">ルームに入る</button>` : `<span class="room">ルーム <b>${esc(S.room)}</b> ${S.connected ? '<span class="ok">接続中</span>' : '<span class="ng">待機中</span>'}</span><button data-a="room">招待リンク</button><button data-a="leave">退室</button>`}
@@ -1113,7 +1117,8 @@ function headerHTML() {
     <button data-a="undo" title="Ctrl+Z">元に戻す</button>
     <button data-a="dice">サイコロ</button>
     <button data-a="reset">準備に戻る</button>
-    <button data-a="help">使い方</button>`;
+    <button data-a="help">使い方</button>
+    </span>`;
 }
 function render() {
   $('#header-controls').innerHTML = headerHTML();
@@ -1326,6 +1331,8 @@ function renderModal() {
       <p><button data-a="imgclear">保存した画像をすべて消す</button></p>
       <input type="file" id="img-zip" accept=".zip,image/*" multiple hidden>
       <input type="file" id="img-dir" webkitdirectory multiple hidden>`;
+  } else if (m.type === 'card') {
+    html = DB[m.id] ? `<div class="carddetail">${cardDetailHTML(DB[m.id])}</div>` : '';
   } else if (m.type === 'dice') {
     html = `<h2>サイコロ</h2><p class="dice">${m.v}</p>`;
   }
@@ -1440,6 +1447,7 @@ function handleAction(a, el) {
   const seat = el.dataset.seat !== undefined ? Number(el.dataset.seat) : null;
   const m = S.modal;
   switch (a) {
+    case 'mobmenu': $('#top').classList.toggle('open'); return;
     case 'decks': openDecks(); break;
     case 'images': openModal({ type: 'images' }); break;
     case 'imgzip': $('#img-zip')?.click(); break;
@@ -1525,7 +1533,11 @@ function onBoardClick(e) {
   if (e.target.matches('[data-overlay]')) { if (S.modal?.type !== 'look') closeModal(); return; }
   const btn = e.target.closest('[data-a]');
   if (btn && btn.tagName === 'INPUT') return;
-  if (btn && !btn.disabled && btn.tagName !== 'A') { e.preventDefault(); handleAction(btn.dataset.a, btn); return; }
+  if (btn && !btn.disabled && btn.tagName !== 'A') {
+    e.preventDefault();
+    if (btn.dataset.a !== 'mobmenu' && btn.closest('#header-controls')) $('#top').classList.remove('open');
+    handleAction(btn.dataset.a, btn); return;
+  }
   if (e.target.closest('#modal-root')) return;
   closeMenu();
   const stEl = e.target.closest('[data-stack]');
@@ -1544,8 +1556,9 @@ function onBoardClick(e) {
     const loc = locate(seat, uid); if (!loc) return;
     S.preview = topCard(loc.stack).id || S.preview;
     renderPreview();
-    if (!canEdit(seat)) return;
-    openMenu(e.clientX, e.clientY, cardName(topCard(loc.stack)), stackMenu(seat, uid));
+    const detail = { label: 'カードの詳細を見る', fn: () => openModal({ type: 'card', id: topCard(loc.stack).id }) };
+    if (!canEdit(seat)) { if (isMobile() && !topCard(loc.stack).hidden) detail.fn(); return; }
+    openMenu(e.clientX, e.clientY, cardName(topCard(loc.stack)), isMobile() ? [detail, '-', ...stackMenu(seat, uid)] : stackMenu(seat, uid));
     return;
   }
   if (handEl) {
@@ -1553,13 +1566,15 @@ function onBoardClick(e) {
     const uid = handEl.dataset.hand;
     const loc = locate(seat, uid); if (!loc) return;
     if (!loc.card.hidden) { S.preview = loc.card.id; renderPreview(); }
-    if (!canEdit(seat)) return;
+    if (!canEdit(seat)) { if (isMobile() && !loc.card.hidden) openModal({ type: 'card', id: loc.card.id }); return; }
     const side = S.sides[seat];
     if (side.discard) {
       act(() => { takeCard(seat, uid); side.zones.remove.push(loc.card); side.discard--; log(`${seatName(seat)}：手札の${cardName(loc.card)}をリムーブへ`); })();
       return;
     }
-    openMenu(e.clientX, e.clientY, cardName(loc.card), handMenu(seat, uid));
+    const items = handMenu(seat, uid);
+    if (isMobile()) items.unshift({ label: 'カードの詳細を見る', fn: () => openModal({ type: 'card', id: loc.card.id }) }, '-');
+    openMenu(e.clientX, e.clientY, cardName(loc.card), items);
     return;
   }
   if (pileEl) {
