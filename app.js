@@ -1620,8 +1620,14 @@ function onDrop(e) {
   if (!drag || !z) return;
   e.preventDefault();
   const d = drag; drag = null;
+  dropAt(d, e.target, e.clientX, e.clientY);
+}
+/** ドロップ先の要素に応じて移動・レイドを行う（マウスのドラッグ＆ドロップとスマホのスワイプで共通） */
+function dropAt(d, el, x, y) {
+  const z = el?.closest('[data-drop]');
+  if (!z || Number(z.dataset.seat) !== d.seat) return;
   // 手札のカードを場のキャラに重ねてドロップ → レイド
-  const stEl = e.target.closest('[data-stack]');
+  const stEl = el.closest('[data-stack]');
   if (d.card && stEl && Number(stEl.dataset.seat) === d.seat) {
     const target = locate(d.seat, stEl.dataset.stack);
     const hc = locate(d.seat, d.card);
@@ -1632,10 +1638,11 @@ function onDrop(e) {
       if (hd.kws.raid && hd.kws.raid === topDef(target.stack)?.name) items.push(...raidItems(d.seat, d.card, target.stack.uid, `${tName}にレイド`));
       else if (hd.typeCode === 'C') items.push({ label: `（〈${tName}〉は${hd.kws.raid ? `レイド先〈${hd.kws.raid}〉と違います` : 'レイドできません'}）`, disabled: true, fn: () => {} });
       items.push({ label: '上に重ねるだけ（手動・コストなし）', fn: act(() => { const c = takeCard(d.seat, d.card); const t = locate(d.seat, target.stack.uid); if (c && t) { t.stack.cards.push(c); log(`${seatName(d.seat)}：${cardName(c)}を${tName}に重ねました（手動）`); } }) });
-      openMenu(e.clientX, e.clientY, hd.name, items);
+      openMenu(x, y, hd.name, items);
       return;
     }
   }
+  if (d.stack && stEl && stEl.dataset.stack === d.stack) return;
   const to = z.dataset.drop === 'deck' ? 'deckTop' : z.dataset.drop;
   act(() => {
     if (d.stack) { const name = cardName(topCard(locate(d.seat, d.stack).stack)); if (moveStack(d.seat, d.stack, to)) log(`${seatName(d.seat)}：${name}を${ZONE_LABEL[to] || '山札の上'}へ`); }
@@ -1647,6 +1654,63 @@ function onDrop(e) {
       log(`${seatName(d.seat)}：手札の${cardName(c)}を${ZONE_LABEL[to] || '山札の上'}へ（手動）`);
     }
   })();
+}
+// ---------- スマホ：カードを指でなぞって移動（スワイプでのドラッグ＆ドロップ） ----------
+// 指で触ったときだけ動く（マウス操作には影響しない）。手札は横方向は手札のスクロール、上下方向に動かすと移動になる。
+const touchDrag = { st: null, ghost: null, active: false, suppressClick: false };
+function onPointerDown(e) {
+  if (e.pointerType !== 'touch') return;
+  const st = e.target.closest('[data-stack]');
+  const h = e.target.closest('[data-hand]');
+  const el = st || h;
+  if (!el || !canEdit(Number(el.dataset.seat))) return;
+  touchDrag.st = { el, x: e.clientX, y: e.clientY, id: e.pointerId, d: st ? { seat: Number(st.dataset.seat), stack: st.dataset.stack } : { seat: Number(h.dataset.seat), card: h.dataset.hand } };
+}
+function onPointerMove(e) {
+  const t = touchDrag.st;
+  if (!t || e.pointerId !== t.id) return;
+  const dx = e.clientX - t.x, dy = e.clientY - t.y;
+  if (t.mode === 'scroll') { e.preventDefault(); t.box.scrollLeft = t.sl - dx; return; }
+  if (!touchDrag.active) {
+    if (Math.hypot(dx, dy) < 12) return;
+    // 手札を横になぞったときは手札のスクロール、上下になぞったときはカードの移動
+    const box = t.el.closest('.hcards');
+    if (box && Math.abs(dx) > Math.abs(dy) && box.scrollWidth > box.clientWidth) {
+      t.mode = 'scroll'; t.box = box; t.sl = box.scrollLeft + dx; e.preventDefault(); return;
+    }
+    touchDrag.active = true;
+    closeMenu();
+    const card = t.el.querySelector('.card') || t.el;
+    const r = card.getBoundingClientRect();
+    const g = card.cloneNode(true);
+    g.classList.add('touch-ghost');
+    g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+    document.body.appendChild(g);
+    touchDrag.ghost = g;
+    t.el.classList.add('dragging');
+  }
+  e.preventDefault();
+  const g = touchDrag.ghost;
+  g.style.left = e.clientX - g.offsetWidth / 2 + 'px';
+  g.style.top = e.clientY - g.offsetHeight * 0.8 + 'px';
+  document.querySelectorAll('.over').forEach((x) => x.classList.remove('over'));
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const z = under?.closest('[data-drop]');
+  if (z && Number(z.dataset.seat) === t.d.seat) (under.closest('[data-stack]') || z).classList.add('over');
+}
+function endTouchDrag(e, drop) {
+  const t = touchDrag.st;
+  if (!t || e.pointerId !== t.id) return;
+  touchDrag.st = null;
+  if (t.mode === 'scroll') { touchDrag.suppressClick = true; setTimeout(() => { touchDrag.suppressClick = false; }, 600); return; }
+  if (!touchDrag.active) return;
+  touchDrag.active = false;
+  touchDrag.ghost?.remove(); touchDrag.ghost = null;
+  t.el.classList.remove('dragging');
+  document.querySelectorAll('.over').forEach((x) => x.classList.remove('over'));
+  touchDrag.suppressClick = true;
+  setTimeout(() => { touchDrag.suppressClick = false; }, 600);
+  if (drop) dropAt(t.d, document.elementFromPoint(e.clientX, e.clientY), e.clientX, e.clientY);
 }
 function onHover(e) {
   const c = e.target.closest('.card[data-id]');
@@ -1687,6 +1751,18 @@ function init() {
   board.addEventListener('dragleave', onDragLeave);
   board.addEventListener('drop', onDrop);
   board.addEventListener('dragend', () => { drag = null; });
+  board.addEventListener('pointerdown', onPointerDown);
+  document.addEventListener('pointermove', onPointerMove, { passive: false });
+  document.addEventListener('pointerup', (e) => endTouchDrag(e, true));
+  document.addEventListener('pointercancel', (e) => endTouchDrag(e, false));
+  // スワイプで移動した直後のタップ扱い（メニューが開く）を止める
+  document.addEventListener('pointerdown', () => { touchDrag.suppressClick = false; }, true);
+  document.addEventListener('click', (e) => {
+    if (!touchDrag.suppressClick) return;
+    touchDrag.suppressClick = false;
+    if (e.target.closest('#menu, #modal-root, #top')) return; // メニュー等の操作は止めない
+    e.stopPropagation(); e.preventDefault();
+  }, true);
   document.addEventListener('mouseover', onHover);
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); undo(); }

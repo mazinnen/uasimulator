@@ -268,3 +268,12 @@ input.wide { width: 100%; }
   .deckdetail .peff { max-height: 120px; }
   .decklist { overflow: visible; }
 }
+
+/* スマホ・タブレット（指で操作する端末）だけ：カードを指でなぞって移動 */
+@media (pointer: coarse) {
+  .stack { touch-action: none; }
+  .hcard { touch-action: none; }
+}
+.touch-ghost { position: fixed; z-index: 90; pointer-events: none; opacity: .9; transform: scale(1.15) rotate(-3deg); box-shadow: 0 8px 24px #000c; }
+.stack.dragging, .hcard.dragging { opacity: .35; }
+.stack.over > .card { box-shadow: 0 0 0 3px var(--accent), 0 0 12px var(--accent); }
