@@ -18,6 +18,8 @@ select, input { background: #0f131b; border: 1px solid #3a4560; border-radius: 6
 #top h1 { font-size: 16px; margin: 0; white-space: nowrap; }
 #top h1 small { color: var(--muted); font-weight: 400; font-size: 11px; margin-left: 4px; }
 #header-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.cpulink { color: var(--accent2); text-decoration: none; border: 1px solid #3a4560; border-radius: 6px; padding: 3px 10px; white-space: nowrap; }
+.cpulink:hover { background: #222a3c; }
 .room b { color: var(--accent); letter-spacing: 1px; }
 .ok { color: var(--ok); } .ng { color: var(--ng); }
 

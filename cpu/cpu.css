@@ -1,0 +1,68 @@
+/* CPU対戦ページ用（style.css の上に足す） */
+.btnlink { color: var(--accent2); text-decoration: none; border: 1px solid #3a4560; border-radius: 6px; padding: 3px 10px; }
+.btnlink:hover { background: #222a3c; }
+body.cpu #panel { min-width: 0; }
+
+/* 設定画面 */
+.setup { max-width: 720px; margin: 10px auto; background: #161b27; border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
+.setup h2 { margin: 0 0 12px; font-size: 18px; }
+.frow { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.frow > label:first-child { width: 110px; flex: none; color: var(--muted); }
+.frow select { flex: 1; min-width: 0; }
+.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.chk.small { font-size: 11px; margin-top: 8px; }
+button.big { font-size: 15px; padding: 8px 28px; }
+.notes { margin-top: 12px; font-size: 12px; line-height: 1.7; border-top: 1px dashed var(--line); padding-top: 8px; }
+.notes p { margin: 4px 0; }
+
+/* 盤面 */
+body.cpu #board { gap: 8px; }
+.side.active { border-color: var(--accent); }
+.side.opp { background: #1a1620; }
+.sidehead { flex-wrap: wrap; }
+.stats { display: flex; gap: 12px; flex-wrap: wrap; margin-left: auto; font-size: 12px; color: var(--muted); }
+.stats b { color: var(--text); font-size: 14px; }
+.stats .life b { color: var(--ng); }
+.pile-t { cursor: pointer; text-decoration: underline dotted; }
+.lifebar { display: flex; gap: 3px; height: 6px; }
+.lifebar i { width: 18px; height: 6px; border-radius: 3px; background: var(--ng); opacity: .8; }
+.handrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 40px; padding: 2px 4px; }
+.handrow .hcard { cursor: default; transition: transform .12s; }
+.handrow .hcard:hover { transform: translateY(-4px); }
+.handrow .hcard.pick .card { box-shadow: 0 0 0 3px var(--accent2), 0 0 12px var(--accent2); }
+.cpuhand { gap: 3px; min-height: 30px; }
+.card.mini { cursor: default; }
+.trashlist { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; max-height: 360px; overflow-y: auto; }
+.banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; background: #222a3c; border: 2px solid var(--line); }
+.banner b { font-size: 18px; }
+.banner.win { border-color: var(--ok); } .banner.win b { color: var(--ok); }
+.banner.lose { border-color: var(--ng); } .banner.lose b { color: var(--ng); }
+
+/* 操作パネル */
+#choices { padding: 8px; border-bottom: 1px solid var(--line); max-height: 45vh; overflow-y: auto; }
+.ctitle { font-weight: 700; margin-bottom: 6px; line-height: 1.5; color: var(--accent); }
+.clist { display: flex; flex-direction: column; gap: 4px; }
+.cbtn { text-align: left; padding: 6px 10px; line-height: 1.4; }
+.cbtn:hover:not(:disabled) { background: #2f4a6e; border-color: var(--accent2); }
+.cbtn.end { margin-top: 4px; background: #1c2230; color: var(--muted); }
+.thinking { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 6px 0; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #3a4560; border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.le.turn { color: var(--accent); font-weight: 700; margin-top: 4px; }
+.le.think { color: #7f8aa0; font-size: 11px; }
+
+@media (max-width: 900px) {
+  body.cpu #app { grid-template-columns: 1fr; height: auto; }
+  body.cpu #panel { border-left: none; border-top: 1px solid var(--line); }
+  body.cpu #log { max-height: 40vh; }
+  body.cpu { --cw: 56px; --ch: 78px; }
+  body.cpu .card { font-size: 8px; }
+  .frow { flex-direction: column; align-items: stretch; gap: 4px; }
+  .frow > label:first-child { width: auto; }
+}
+@media (max-width: 900px) {
+  /* スマホでは操作ボタンを画面の下に固定する */
+  body.cpu #choices { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--panel); border-top: 2px solid var(--accent); max-height: 40vh; box-shadow: 0 -4px 12px #0008; }
+  body.cpu #choices:empty { display: none; }
+  body.cpu { padding-bottom: 42vh; }
+}
