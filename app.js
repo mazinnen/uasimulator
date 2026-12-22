@@ -427,8 +427,9 @@ function afterChange() {
   const tp = g.turnPlayer;
   const side = S.sides[tp];
   let did = false;
-  if (g.phase === 'start' && canEdit(tp) && side.lastStart !== g.turn) { doStart(tp); did = true; }
-  if (S.opts.autoSwitch && !online()) {
+  const cpuSeat = !!S.cpu && tp === S.cpu.seat; // CPU対戦：CPU の手番は cpu/table-cpu.js が進める
+  if (g.phase === 'start' && canEdit(tp) && side.lastStart !== g.turn && !cpuSeat) { doStart(tp); did = true; }
+  if (S.opts.autoSwitch && !online() && !S.cpu) {
     const need = pendingSeat();
     S.ctrl = need ?? tp;
   }
@@ -942,7 +943,7 @@ function apHTML(seat) {
 function handHTML(seat, mine) {
   const side = S.sides[seat];
   const cards = side.zones.hand.map((c) => {
-    if (c.hidden) return '<div class="card back"></div>';
+    if (c.hidden || (S.cpu && seat === S.cpu.seat)) return '<div class="card back"></div>';
     const d = def(c);
     const playable = mine && S.game.started && S.game.turnPlayer === seat && S.game.phase === 'main' && d && !playCheck(seat, d).length;
     const pick = S.pick && pickable(seat, c.uid);
@@ -984,7 +985,9 @@ function centerHTML() {
     parts.push(`<div class="phase"><b>${g.turn}</b>ターン目｜${esc(seatName(tp))}　${chips}</div>`);
     if (g.winner !== null) {
       parts.push(`<div class="prompt big">${esc(seatName(g.winner))} の勝利！ <button data-a="reset">もう一度（準備に戻る）</button></div>`);
-    } else if (canEdit(tp) && !g.battle) {
+    } else if (S.cpu && S.cpu.busy) {
+      parts.push('<div class="prompt big"><span class="cpu-spin"></span>CPUが考えています…</div>');
+    } else if (canEdit(tp) && !g.battle && !(S.cpu && tp === S.cpu.seat)) {
       const btns = [];
       if (g.phase === 'start') btns.push(`<button data-a="exdraw" ${S.sides[tp].exDraw ? 'disabled' : ''}>エクストラドロー（AP1）</button>`);
       btns.push(`<button class="primary" data-a="next">${g.phase === 'end' ? 'ターン終了 →' : `${PHASE_LABEL[PHASES[PHASES.indexOf(g.phase) + 1]]}フェイズへ →`}</button>`);
@@ -1112,8 +1115,9 @@ function headerHTML() {
     <span class="hc-more">
     <button data-a="decks">デッキ</button>
     <button data-a="images">画像${Object.keys(IMG).length ? `（${S.opts.useImg ? 'ON' : 'OFF'}）` : ''}</button>
-    ${solo ? `<button data-a="host">ルームを作る</button><button data-a="joinmodal">ルームに入る</button>` : `<span class="room">ルーム <b>${esc(S.room)}</b> ${S.connected ? '<span class="ok">接続中</span>' : '<span class="ng">待機中</span>'}</span><button data-a="room">招待リンク</button><button data-a="leave">退室</button>`}
-    ${solo ? `<button data-a="switch">操作側を入れ替え（今：${esc(seatName(S.ctrl))}）</button>` : ''}
+    ${solo ? `<button data-a="cpu" class="${S.cpu ? 'primary' : ''}">${window.CPU ? esc(window.CPU.label()) : 'CPU対戦'}</button>` : ''}
+    ${solo ? (S.cpu ? '' : `<button data-a="host">ルームを作る</button><button data-a="joinmodal">ルームに入る</button>`) : `<span class="room">ルーム <b>${esc(S.room)}</b> ${S.connected ? '<span class="ok">接続中</span>' : '<span class="ng">待機中</span>'}</span><button data-a="room">招待リンク</button><button data-a="leave">退室</button>`}
+    ${solo && !S.cpu ? `<button data-a="switch">操作側を入れ替え（今：${esc(seatName(S.ctrl))}）</button>` : ''}
     <button data-a="undo" title="Ctrl+Z">元に戻す</button>
     <button data-a="dice">サイコロ</button>
     <button data-a="reset">準備に戻る</button>
@@ -1126,6 +1130,7 @@ function render() {
   $('#board').innerHTML = sideHTML(other(bottom), 'top') + centerHTML() + sideHTML(bottom, 'bottom');
   renderPreview();
   renderModal();
+  if (window.CPU) window.CPU.afterRender();
 }
 function renderLog() {
   const el = $('#log');
@@ -1491,7 +1496,8 @@ function handleAction(a, el) {
     case 'exdraw': act(() => extraDraw(S.game.turnPlayer))(); break;
     case 'toblock': act(toBlockStep)(); break;
     case 'cancelatk': act(() => { const b = S.game.battle; const l = locate(b.aSeat, b.aUid); if (l) { l.stack.rest = false; if (l.stack.atk) l.stack.atk.n--; } S.game.battle = null; log('アタックを取り消しました'); })(); break;
-    case 'block': act(() => chooseBlock(other(S.game.battle.aSeat), v || null))(); break;
+    case 'block': if (S.game.battle?.cpu) { window.CPU.humanBlock(v || null); break; } act(() => chooseBlock(other(S.game.battle.aSeat), v || null))(); break;
+    case 'cpu': if (window.CPU) window.CPU.openSetup(); else toast('CPU対戦を読み込めませんでした'); break;
     case 'resolve': act(resolveBattle)(); break;
     case 'trig': act(() => resolveTrigger(seat, v))(); break;
     case 'pickcancel': S.pick = null; render(); break;

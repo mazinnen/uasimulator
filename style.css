@@ -18,8 +18,14 @@ select, input { background: #0f131b; border: 1px solid #3a4560; border-radius: 6
 #top h1 { font-size: 16px; margin: 0; white-space: nowrap; }
 #top h1 small { color: var(--muted); font-weight: 400; font-size: 11px; margin-left: 4px; }
 #header-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.cpulink { color: var(--accent2); text-decoration: none; border: 1px solid #3a4560; border-radius: 6px; padding: 3px 10px; white-space: nowrap; }
-.cpulink:hover { background: #222a3c; }
+/* CPU対戦（cpu/table-cpu.js） */
+.cpu-overlay .modal { max-width: 640px; }
+.cpu-overlay .frow { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.cpu-overlay .frow label { width: 100px; flex: none; color: var(--muted); }
+.cpu-overlay .frow select { flex: 1; min-width: 0; }
+.tc-notes { font-size: 12px; line-height: 1.7; padding-left: 18px; color: var(--muted); }
+.cpu-spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border-radius: 50%; border: 2px solid #3a4560; border-top-color: var(--accent); animation: cpuspin .8s linear infinite; }
+@keyframes cpuspin { to { transform: rotate(360deg); } }
 .room b { color: var(--accent); letter-spacing: 1px; }
 .ok { color: var(--ok); } .ng { color: var(--ng); }
 
