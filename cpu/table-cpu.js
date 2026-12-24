@@ -192,6 +192,8 @@
       for (const arr of Object.values(pool)) side.zones[full.pend === PD_ASK ? 'reveal' : 'remove'].push(...arr);
       side.ap = Array.from({ length: P.apm }, (_, i) => ({ rest: i >= P.ap }));
       side.ownTurns = P.turn;
+      // 直前に手札から使用したカード（消費APの軽減に使う）。ターンを終えた直後は次の手番なので無し
+      side.lastUsed = P.last && !full.next ? { turn: g.turn, id: idOf(P.last), raid: !!P.lraid } : null;
     }
     S.cpu.map = map;
   }

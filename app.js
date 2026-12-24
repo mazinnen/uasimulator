@@ -499,7 +499,24 @@ function passTurn() {
 }
 
 // ---------- カードの使用（登場・レイド・イベント） ----------
-function playCheck(seat, d, ap = d.ap) {
+/** このターン中に自分が直前に手札から使用したカード（{ id, raid }） */
+function lastUsed(seat) { const l = S.sides[seat].lastUsed; return l && l.turn === S.game.turn ? l : null; }
+function setLastUsed(seat, d, raid) { S.sides[seat].lastUsed = { turn: S.game.turn, id: d.id, raid: !!raid }; }
+/** 手札にあるカードの消費AP。カードの効果テキストにある軽減（直前に使用したカード・場のキャラ）を入れた値 */
+function apCost(seat, d) {
+  if (!d) return 0;
+  let ap = d.ap;
+  const t = d.effect || '';
+  const m = t.match(/このターン中に自分が直前に手札から使用したカードが(?:必要エナジーが(\d+)以上の)?〈(.+?)〉の場合、手札にあるこのカードの消費APを『?-(\d+)』?する。(?:その〈.+?〉がレイドしていた場合、『-(\d+)』に代わる。)?/);
+  if (m) {
+    const l = lastUsed(seat); const ld = l && DB[l.id];
+    if (ld && ld.name === m[2] && (!m[1] || ld.need >= Number(m[1]))) ap -= l.raid && m[4] ? Number(m[4]) : Number(m[3]);
+  }
+  const m2 = t.match(/自分の場に〈(.+?)〉がある場合、手札にあるこのカードの消費APを-(\d+)する。/);
+  if (m2) { const side = S.sides[seat]; if ([...side.front, ...side.energy].some((st) => topDef(st)?.name === m2[1])) ap -= Number(m2[2]); }
+  return Math.max(0, ap);
+}
+function playCheck(seat, d, ap = apCost(seat, d)) {
   const probs = [];
   if (activeAP(seat) < ap) probs.push(`AP不足（必要${ap} / アクティブ${activeAP(seat)}）`);
   if (!energyOk(seat, d)) probs.push(`エナジー不足（必要 ${COLOR_JA[d.color] || ''}${d.need} / 現在${energyOf(seat)[d.color] || 0}）`);
@@ -523,12 +540,13 @@ function playCard(seat, uid, method = 'normal', apPay = null) {
   if (!loc || loc.kind !== 'card') return;
   const d = def(loc.card);
   if (!d) return;
-  const ap = apPay === null ? d.ap : apPay;
+  const ap = apPay === null ? apCost(seat, d) : apPay;
   const paid = restAP(seat, ap);
   const payAP = paid;
   if (d.typeCode === 'E') {
     takeCard(seat, uid);
     side.zones.trash.push(loc.card);
+    setLastUsed(seat, d, false);
     log(`${seatName(seat)}：イベント「${d.name}」を使用（AP${payAP}）。効果を処理してください`);
     return;
   }
@@ -539,6 +557,7 @@ function playCard(seat, uid, method = 'normal', apPay = null) {
     target.stack.cards.push(loc.card);
     target.stack.rest = false;
     target.stack.tmp = null; target.stack.bpMod = 0; target.stack.kws = {}; target.stack.enMod = 0;
+    setLastUsed(seat, d, true);
     log(`${seatName(seat)}：${d.name}を${cardName(target.stack.cards[target.stack.cards.length - 2])}にレイド（アクティブ／AP${payAP}）。【登場時】があれば処理してください`);
     if (target.line === 'energy' && side.front.length < LINE_MAX) {
       S.pick = { kind: 'raidMove', seat, uid: target.stack.uid };
@@ -548,11 +567,12 @@ function playCard(seat, uid, method = 'normal', apPay = null) {
   let line = playLine(method);
   if (method.startsWith('replace:')) {
     const t = locate(seat, method.slice(8));
-    if (t?.kind === 'stack') { line = t.line; moveStack(seat, t.stack.uid, 'trash'); }
+    if (t?.kind === 'stack') { line = t.line; const nm = cardName(topCard(t.stack)); moveStack(seat, t.stack.uid, 'remove'); log(`${seatName(seat)}：${ZONE_LABEL[line]}がいっぱいのため、${nm}をリムーブに置きました`); }
   }
   if (side[line].length >= LINE_MAX) { toast(`${ZONE_LABEL[line]}に空きがありません`); return; }
   takeCard(seat, uid);
   putCards(seat, [loc.card], line, { rest: true });
+  setLastUsed(seat, d, false);
   log(`${seatName(seat)}：${d.name}を登場（${ZONE_LABEL[line]}・レスト／AP${payAP}）${d.typeCode === 'C' ? '。【登場時】があれば処理してください' : ''}`);
 }
 
@@ -1230,7 +1250,8 @@ function handMenu(seat, uid) {
   if (d) {
     const probs = playCheck(seat, d);
     const label = d.typeCode === 'E' ? '使用する' : '登場させる';
-    const cost = `（AP${d.ap}・${COLOR_JA[d.color] || ''}${d.need}）${probs.length ? ' ⚠' : ''}`;
+    const apc = apCost(seat, d);
+    const cost = `（AP${apc}${apc < d.ap ? `（-${d.ap - apc}）` : ''}・${COLOR_JA[d.color] || ''}${d.need}）${probs.length ? ' ⚠' : ''}`;
     if (d.typeCode === 'E') items.push({ label: `${label}${cost}`, cls: 'primary', fn: () => tryPlay(seat, uid) });
     else {
       items.push({ label: `フロントLに${label}${cost}`, cls: 'primary', fn: () => tryPlay(seat, uid, 'front') });
@@ -1239,7 +1260,7 @@ function handMenu(seat, uid) {
     if (d.typeCode === 'C' && d.kws.raid) {
       for (const st of raidTargets(seat, d)) items.push(...raidItems(seat, uid, st.uid, `レイド → ${cardName(topCard(st))}`));
     }
-    if (d.ap > 0) {
+    if (apc > 0) {
       if (d.typeCode === 'E') items.push({ label: `APを減らして${label}…`, fn: () => openMenu(menuPos.x, menuPos.y, `${d.name}：支払うAP`, apChoiceItems(seat, uid, 'normal')) });
       else for (const ln of ['front', 'energy']) items.push({ label: `APを減らして${ZONE_LABEL[ln]}に${label}…`, fn: () => openMenu(menuPos.x, menuPos.y, `${d.name}：支払うAP（${ZONE_LABEL[ln]}）`, apChoiceItems(seat, uid, ln)) });
     }
@@ -1259,21 +1280,22 @@ function raidItems(seat, uid, targetUid, label) {
   const d = def(locate(seat, uid)?.card);
   if (!d) return [];
   const probs = playCheck(seat, d);
-  const items = [{ label: `${label}（AP${d.ap}）${probs.length ? ' ⚠' : ''}`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid) }];
-  for (let ap = d.ap - 1; ap >= 0; ap--) items.push({ label: `${label}（AP${ap}・コスト軽減）`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid, ap) });
+  const apc = apCost(seat, d);
+  const items = [{ label: `${label}（AP${apc}）${probs.length ? ' ⚠' : ''}`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid) }];
+  for (let ap = apc - 1; ap >= 0; ap--) items.push({ label: `${label}（AP${ap}・コスト軽減）`, cls: 'primary', fn: () => tryPlay(seat, uid, 'raid:' + targetUid, ap) });
   return items;
 }
 function apChoiceItems(seat, uid, method) {
   const d = def(locate(seat, uid)?.card);
   const items = [];
-  for (let ap = d.ap - 1; ap >= 0; ap--) items.push({ label: `AP${ap}を支払う`, cls: 'primary', fn: () => tryPlay(seat, uid, method, ap) });
+  for (let ap = apCost(seat, d) - 1; ap >= 0; ap--) items.push({ label: `AP${ap}を支払う`, cls: 'primary', fn: () => tryPlay(seat, uid, method, ap) });
   return items;
 }
 function tryPlay(seat, uid, method = 'normal', apPay = null) {
   const loc = locate(seat, uid);
   if (!loc) return;
   const d = def(loc.card);
-  const probs = playCheck(seat, d, apPay === null ? d.ap : apPay);
+  const probs = playCheck(seat, d, apPay === null ? apCost(seat, d) : apPay);
   if (probs.length && !confirm(`${probs.join('\n')}\n\nそれでも${d.typeCode === 'E' ? '使用' : '登場'}しますか？（AP不足の場合は払える分だけ払います）`)) return;
   const side = S.sides[seat];
   if (['normal', 'front', 'energy'].includes(method) && d.typeCode !== 'E' && side[playLine(method)].length >= LINE_MAX) {
@@ -1339,7 +1361,7 @@ function renderModal() {
   } else if (m.type === 'replace') {
     const side = S.sides[m.seat];
     const ln = m.line || 'energy';
-    html = `<h2>${ZONE_LABEL[ln]}がいっぱいです</h2><p>どれを場外に置いて登場させますか？</p><div class="zonegrid">${side[ln].map((st) => `<div class="zcard">${cardFace(topCard(st))}<div class="zbtns"><button data-a="replace" data-v="${esc(st.uid)}">これを場外へ</button></div></div>`).join('')}</div>`;
+    html = `<h2>${ZONE_LABEL[ln]}がいっぱいです</h2><p>どれをリムーブに置いて登場させますか？</p><div class="zonegrid">${side[ln].map((st) => `<div class="zcard">${cardFace(topCard(st))}<div class="zbtns"><button data-a="replace" data-v="${esc(st.uid)}">これをリムーブへ</button></div></div>`).join('')}</div>`;
   } else if (m.type === 'decks') {
     html = deckModalHTML(m);
   } else if (m.type === 'images') {
@@ -1372,7 +1394,7 @@ function helpHTML() {
   <li>盤面の名前の横でデッキを選び「準備」→ 引き直すか決める → ライフ7枚が置かれます。</li>
   <li>先攻を決めるとゲーム開始。<b>スタートフェイズの処理（アクティブ化・AP追加・ドロー）は自動</b>です。</li>
   <li>ムーブ：エナジーLのキャラをクリック →「フロントLへ」。【ステップ】持ちはフロントLからエナジーLにも戻せます。</li>
-  <li>メイン：手札をクリック →「フロントLに登場させる／エナジーLに登場させる／使用する」。AP・必要エナジー（色ごと）を自動で確認し、APを支払います。【レイド】は重ねる先を選べます。</li>
+  <li>メイン：手札をクリック →「フロントLに登場させる／エナジーLに登場させる／使用する」（ラインへドラッグしても同じ）。直前に使ったカードなどによる消費APの軽減は自動で入ります。AP・必要エナジー（色ごと）を自動で確認し、APを支払います。【レイド】は重ねる先を選べます。</li>
   <li>アタック：フロントLのアクティブのキャラ →「アタック」。相手がブロックを選び、BP比較・退場・【インパクト】・ダメージ・トリガーまで自動で進みます。</li>
   <li>エンド：場のキャラのアクティブ化と、手札9枚以上の調整（8枚までリムーブへ）を自動で行います。</li>
   </ol>
@@ -1677,6 +1699,12 @@ function dropAt(d, el, x, y) {
   }
   if (d.stack && stEl && stEl.dataset.stack === d.stack) return;
   const to = z.dataset.drop === 'deck' ? 'deckTop' : z.dataset.drop;
+  // 自分のメインフェイズに手札のキャラ・フィールドをラインへ置いたら、ふつうの登場（APを支払う）として扱う
+  if (d.card && (to === 'front' || to === 'energy')) {
+    const hd = def(locate(d.seat, d.card)?.card);
+    const g = S.game;
+    if (hd && hd.typeCode !== 'E' && g.started && g.turnPlayer === d.seat && g.phase === 'main' && !g.battle) { tryPlay(d.seat, d.card, to); return; }
+  }
   act(() => {
     if (d.stack) { const name = cardName(topCard(locate(d.seat, d.stack).stack)); if (moveStack(d.seat, d.stack, to)) log(`${seatName(d.seat)}：${name}を${ZONE_LABEL[to] || '山札の上'}へ`); }
     else {
