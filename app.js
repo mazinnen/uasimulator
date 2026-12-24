@@ -470,6 +470,7 @@ function extraDraw(seat) {
 function nextPhase() {
   const g = S.game;
   if (g.battle) return toast('バトルの処理中です');
+  if (window.CPU && window.CPU.interceptNext()) return; // CPU対戦：フェイズの終わりの効果をエンジンで処理
   const side = S.sides[g.turnPlayer];
   if (side.trig || side.dmgLeft || side.discard) return toast('処理中の選択があります');
   const i = PHASES.indexOf(g.phase);
@@ -514,6 +515,7 @@ function raidTargets(seat, d) {
 }
 /** 手札のカードを使う。method: normal / raid:<stackUid> / replace:<stackUid>。apPay：支払うAP（省略時はカードの消費AP） */
 function playCard(seat, uid, method = 'normal', apPay = null) {
+  if (window.CPU && window.CPU.interceptPlay(seat, uid, method)) return; // CPU対戦：効果ごとエンジンで処理
   const side = S.sides[seat];
   const loc = locate(seat, uid);
   if (!loc || loc.kind !== 'card') return;
@@ -985,6 +987,8 @@ function centerHTML() {
     parts.push(`<div class="phase"><b>${g.turn}</b>ターン目｜${esc(seatName(tp))}　${chips}</div>`);
     if (g.winner !== null) {
       parts.push(`<div class="prompt big">${esc(seatName(g.winner))} の勝利！ <button data-a="reset">もう一度（準備に戻る）</button></div>`);
+    } else if (S.cpu && S.cpu.ask && !S.cpu.busy) {
+      parts.push(window.CPU.askHTML());
     } else if (S.cpu && S.cpu.busy) {
       parts.push('<div class="prompt big"><span class="cpu-spin"></span>CPUが考えています…</div>');
     } else if (canEdit(tp) && !g.battle && !(S.cpu && tp === S.cpu.seat)) {
@@ -996,7 +1000,7 @@ function centerHTML() {
     parts.push(battleHTML());
   }
   for (const seat of [0, 1]) parts.push(promptHTML(seat));
-  if (S.pick) parts.push(pickHTML());
+  if (S.pick && S.pick.kind !== 'cpuAsk') parts.push(pickHTML());
   return `<div class="center">${parts.join('')}</div>`;
 }
 function phaseHint(p) {
@@ -1098,6 +1102,7 @@ function pickable(seat, uid) {
   const p = S.pick; if (!p) return false;
   if (p.kind === 'snipe') return seat === other(p.seat) && S.sides[seat].front.some((st) => st.uid === uid);
   if (p.kind === 'raidMove') return false;
+  if (p.kind === 'cpuAsk') return p.uids.includes(uid); // CPU対戦：効果の対象の候補
   return false;
 }
 function pickHTML() {
@@ -1189,6 +1194,7 @@ function stackMenu(seat, stUid) {
     items.push({ label: 'アタック', cls: 'primary', fn: act(() => declareAttack(seat, stUid)) });
     if (stackKw(st, 'snipe') && S.sides[other(seat)].front.length) items.push({ label: '【狙い撃ち】でアタック', cls: 'primary', fn: () => { S.pick = { kind: 'snipe', seat, uid: stUid }; render(); } });
   }
+  if (window.CPU) items.push(...window.CPU.extraStackItems(seat, stUid));
   if (items.length) items.push('-');
   items.push({ label: st.rest ? 'アクティブにする' : 'レストにする', fn: act(() => { st.rest = !st.rest; }) });
   items.push({ label: 'BP +1000（このターン）', fn: act(() => addTmp(st, { bp: 1000 })) });
@@ -1494,7 +1500,8 @@ function handleAction(a, el) {
     }
     case 'next': act(nextPhase)(); break;
     case 'exdraw': act(() => extraDraw(S.game.turnPlayer))(); break;
-    case 'toblock': act(toBlockStep)(); break;
+    case 'toblock': if (window.CPU && window.CPU.humanAttack()) break; act(toBlockStep)(); break;
+    case 'cpuans': if (window.CPU) window.CPU.answer(Number(v)); break;
     case 'cancelatk': act(() => { const b = S.game.battle; const l = locate(b.aSeat, b.aUid); if (l) { l.stack.rest = false; if (l.stack.atk) l.stack.atk.n--; } S.game.battle = null; log('アタックを取り消しました'); })(); break;
     case 'block': if (S.game.battle?.cpu) { window.CPU.humanBlock(v || null); break; } act(() => chooseBlock(other(S.game.battle.aSeat), v || null))(); break;
     case 'cpu': if (window.CPU) window.CPU.openSetup(); else toast('CPU対戦を読み込めませんでした'); break;
@@ -1550,6 +1557,11 @@ function onBoardClick(e) {
   const handEl = e.target.closest('[data-hand]');
   const pileEl = e.target.closest('[data-pile]');
   const apEl = e.target.closest('[data-ap]');
+  // CPU対戦：効果の対象を選ぶ
+  if (S.pick?.kind === 'cpuAsk' && (stEl || handEl) && window.CPU) {
+    const uid = stEl ? stEl.dataset.stack : handEl.dataset.hand;
+    if (window.CPU.answerUid(uid)) return;
+  }
   // 狙い撃ちの対象選択
   if (S.pick?.kind === 'snipe' && stEl) {
     const seat = Number(stEl.dataset.seat);

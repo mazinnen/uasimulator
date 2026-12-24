@@ -10,7 +10,9 @@
  *   → {type:'tturn', id, decks, data, seed, lv}   … テーブルの盤面（整数の並び）を読み込み、CPUの1ターンを進める
  *   → {type:'tchoose', id, i}                     … CPUのアタックに対する人間のブロック（候補の i 番目）
  *   → {type:'tblock', id, decks, data, seed, b, lv} … 人間のアタックを CPU がブロックするか決める
- *   ← {type:'table', id, full, log, blk}           … 盤面すべて（JSON）・ログ・ブロックの答え
+ *   → {type:'top', id, decks, data, seed, k, a, b, c, d, lv} … 人間の手番の操作（登場・起動・移動・アタック・フェイズの終わり）をエンジンで処理する
+ *   → {type:'tanswer', id, v}                     … エンジンからの質問（効果の対象など）への答え
+ *   ← {type:'table', id, full, log, blk}           … 盤面すべて（JSON。質問中なら ask も）・ログ・ブロックの答え
  */
 let X = null;
 const enc = new TextEncoder();
@@ -68,6 +70,16 @@ onmessage = async (e) => {
       if (m.type === 'tturn') X.ua_cpu_turn(m.lv);
       else blk = X.ua_cpu_block(m.b, m.lv);
       replyTable(m.id, blk);
+    } else if (m.type === 'top') {
+      setDecks(m.decks);
+      const n = putInts(m.data);
+      X.ua_import(n, m.seed);
+      X.ua_log_clear();
+      X.ua_op(m.k, m.a | 0, m.b | 0, m.c | 0, m.d | 0, m.lv);
+      replyTable(m.id, null);
+    } else if (m.type === 'tanswer') {
+      if (!X.ua_answer(m.v)) throw new Error('いまは選ぶ場面ではありません');
+      replyTable(m.id, null);
     } else if (m.type === 'tchoose') {
       if (!X.ua_choose(m.i)) throw new Error('その操作は選べません');
       replyTable(m.id, null);

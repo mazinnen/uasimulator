@@ -1,12 +1,13 @@
 'use strict';
 /* 対戦テーブルの CPU対戦モード
- * 自分の側は、ふだんの対戦テーブルと同じ操作（ドラッグ・メニュー・効果は手動）で自由に動かす。
- * CPU の手番・CPU のブロック・CPU のトリガーは、cpu/ua.wasm（研究用シミュレーター sim.cpp を WebAssembly にしたもの）が決める。
- *  - CPU の手番：テーブルの盤面をエンジンに渡して1ターン進め、結果の盤面をテーブルに戻す
- *  - CPU のアタック：エンジンが止まるので、いつものブロックのボタンで選ぶ
- *  - 自分のアタック：CPU がブロックするかをエンジンが決め、バトルの解決まで自動で進める
- * app.js の関数・状態（S, act, log, chooseBlock, resolveBattle, resolveTrigger など）をそのまま使う。
- * いまはウマ娘 プリティーダービー（UPD）のカードだけに対応。
+ * ルール処理・カードの効果・CPUの思考は cpu/ua.wasm（研究用シミュレーター sim.cpp を WebAssembly にしたもの）が行う。
+ * 人間は、ふだんの対戦テーブルと同じ操作で動かし、効果の対象など「選ぶところ」だけを選ぶ。
+ *  - 自分の手番：登場・レイド・イベント・起動・移動・アタック・フェイズの終わりをエンジンに渡す。効果は自動で処理され、
+ *    対象を選ぶところでエンジンが止まって質問が出る（光っているカードをクリックするか、ボタンで答える）
+ *  - CPU の手番：エンジンが1ターン進める。CPU がアタックしてきたら、いつものブロックのボタンで選ぶ。
+ *    自分のトリガーや【退場時】などで選ぶところがあれば、同じように質問が出る
+ *  - そのほかの手動の操作（ドラッグ・メニューでの移動・BP修正など）もそのままでき、次にエンジンに渡すときに伝わる
+ * app.js の関数・状態（S, act, log など）をそのまま使う。いまはウマ娘 プリティーダービー（UPD）のカードだけに対応。
  */
 (() => {
   const UPD = Object.values(DB).filter((d) => d.title === 'UPD'); // エンジンのカード番号 n ＝ この並びの n 番目
@@ -19,7 +20,13 @@
     { v: 3, name: '最強', desc: 'メインフェイズとブロックを試し打ちで選ぶ' },
   ];
   const LS_CPU = 'uat_tablecpu_v1';
-  const PD_BLK = 5, PD_TURNEND = 8, PD_OVER = 9;
+  const PD_BLK = 5, PD_ASK = 6, PD_TURNEND = 8, PD_OVER = 9;
+  const OP = { ACT: 1, MOVED: 2, ATK: 3, MAINEND: 4, ATKEND: 5, TURNEND: 6 };
+  const K = { OWNF: 1, OPPF: 2, HAND: 3, LOOK: 4, YESNO: 5, NUM: 6 };
+  const FR = 0, EN = 1;
+  // エンジンが効果を処理できるイベントと【起動メイン】（それ以外のイベントは、今までどおり手動で処理する）
+  const ENGINE_EVENTS = new Set([29, 31, 32, 63, 64, 65, 66, 96, 97, 98, 99, 100, 109]);
+  const ENGINE_ACTIVATE = new Set([3, 18, 21, 25, 28, 35, 38, 43, 47, 50, 51, 58, 61, 76, 77, 84, 95, 108, 111]);
   const CPU_SEAT = 1; // CPU は上の席（P2）
   const HUMAN = 0;
 
@@ -28,8 +35,9 @@
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(LS_CPU)) || {}; } catch { saved = {}; }
 
-  const isCpu = (seat) => !!S.cpu && seat === S.cpu.seat;
   const cpuOn = () => !!S.cpu;
+  const isCpu = (seat) => cpuOn() && seat === S.cpu.seat;
+  const humanTurn = () => cpuOn() && S.game.started && S.game.winner === null && S.game.turnPlayer === HUMAN;
 
   // ---------- エンジン（Web Worker）とのやりとり ----------
   function startWorker() {
@@ -53,6 +61,7 @@
       worker.postMessage({ ...msg, id });
     });
   }
+  const seed = () => Math.floor(Math.random() * 2 ** 31) + 1;
 
   // ---------- デッキ ----------
   function listToNums(list) {
@@ -82,7 +91,7 @@
   const eSeat = (seat) => (seat === S.game.first ? 0 : 1);
   const tSeat = (e) => (e === 0 ? S.game.first : other(S.game.first));
   const num = (c) => NUM[c?.id] || 0;
-  const unitsOf = (side) => [...side.front.map((st) => ({ st, line: 0 })), ...side.energy.map((st) => ({ st, line: 1 }))];
+  const unitsOf = (side) => [...side.front.map((st) => ({ st, line: FR })), ...side.energy.map((st) => ({ st, line: EN }))];
 
   /** テーブルの盤面を整数の並びにする（sim.cpp の importState と同じ並び） */
   function toEngine(curSeat) {
@@ -115,7 +124,7 @@
   }
 
   /** エンジンの盤面をテーブルに戻す。カードの uid はできるだけ使い回す */
-  function applyFull(full, keepTmp) {
+  function applyFull(full) {
     const g = S.game;
     const map = [[], []];
     for (const e of [0, 1]) {
@@ -149,9 +158,9 @@
         }
         st.rest = !u.act;
         st.freeze = !!u.stun;
-        if (keepTmp && u.tb) st.tmp = { turn: g.turn, bp: u.tb, kws: tmpOf(st)?.kws || {} };
-        else if (!keepTmp) st.tmp = null;
-        (u.line === 0 ? front : energy).push(st);
+        const kws = tmpOf(st)?.kws || {};
+        st.tmp = u.tb || Object.keys(kws).length ? { turn: g.turn, bp: u.tb, kws } : null;
+        (u.line === FR ? front : energy).push(st);
         map[e][i] = st.uid;
       });
       side.front = front;
@@ -162,8 +171,9 @@
       side.zones.trash = P.trash.map(take);
       side.zones.reveal = [];
       side.zones.look = [];
-      // どこにも行き場のない札（深く重なっていた札など）は場外へ
-      for (const arr of Object.values(pool)) side.zones.trash.push(...arr);
+      // どこにも行き場のない札：質問中なら処理中の札（トリガーなど）なので「公開」に置いておく（次に戻すときに使い回す）。
+      // 処理が終わったあとなら、深く重なっていた札や手札から取り除いた札なのでリムーブへ
+      for (const arr of Object.values(pool)) side.zones[full.pend === PD_ASK ? 'reveal' : 'remove'].push(...arr);
       side.ap = Array.from({ length: P.apm }, (_, i) => ({ rest: i >= P.ap }));
       side.ownTurns = P.turn;
     }
@@ -171,44 +181,58 @@
   }
 
   // ---------- ログ ----------
+  /** エンジンのログの1行を、カード番号を取って席の名前にした文にする（表示しない行は null） */
+  function cleanLine(line) {
+    if (!line.trim()) return null;
+    if (/^\s*\[(先攻|後攻)\]/.test(line) || /^\s*手札:/.test(line) || /^\s*\[MC/.test(line)) return null;
+    return line.replace(/(?<!\d)(\d{3})(?=[^\x00-\x7F])/g, (m, n, at, str) => {
+      const d = UPD[Number(n) - 1];
+      if (!d) return m;
+      return str.startsWith(d.name, at + 3) ? '' : d.name;
+    });
+  }
   function engineLog(text) {
     for (let line of text.split('\n')) {
-      if (!line.trim()) continue;
-      if (/^\s*\[(先攻|後攻)\]/.test(line) || /^\s*手札:/.test(line) || /^\s*\[MC/.test(line)) continue;
-      line = line.replace(/(?<!\d)(\d{3})(?=[^\x00-\x7F])/g, (m, n, at, str) => {
-        const d = UPD[Number(n) - 1];
-        if (!d) return m;
-        return str.startsWith(d.name, at + 3) ? '' : d.name;
-      });
+      line = cleanLine(line);
+      if (line === null) continue;
       const head = line.match(/^--- (先攻|後攻) (\d+)ターン目（(.*)）/);
       if (head) { log(`── ${seatName(CPU_SEAT)} のターン（${head[2]}ターン目・${head[3]}）──`, 'sys'); continue; }
-      log(`${seatName(CPU_SEAT)}：${line.trim().replace(/先攻/g, seatName(S.game.first)).replace(/後攻/g, seatName(other(S.game.first)))}`);
+      const t = line.trim();
+      const m = t.match(/^(先攻|後攻)：(.*)$/);
+      const name = (x) => seatName(x === '先攻' ? S.game.first : other(S.game.first));
+      if (m) log(`${name(m[1])}：${m[2]}`);
+      else if (/^ {4}/.test(line)) log(`　└ ${t.replace(/先攻|後攻/g, name)}`); // 効果やトリガーの中身（字下げした行）
+      else log(`${seatName(S.game.turnPlayer)}：${t.replace(/先攻|後攻/g, name)}`);
     }
   }
 
-  // ---------- CPU の手番 ----------
-  async function runCpuTurn() {
-    const g = S.game;
-    const conv = toEngine(CPU_SEAT);
-    if (conv.bad.length) return stopWith(`CPU対戦はウマ娘（UPD）のカードだけに対応しています（${conv.bad.slice(0, 3).join('、')}）`);
-    S.cpu.busy = true; render();
-    snapshot();
-    S.sides[CPU_SEAT].lastStart = g.turn;
-    try {
-      const res = await call({ type: 'tturn', decks: decksForEngine(), data: conv.data, seed: Math.floor(Math.random() * 2 ** 31) + 1, lv: S.cpu.lv });
-      if (stale(g)) return;
-      afterEngine(res);
-    } catch (err) { stopWith('CPUの処理でエラー：' + err.message); }
-  }
-  function afterEngine(res) {
+  // ---------- エンジンの答えをテーブルに反映 ----------
+  /** done: 処理が最後まで終わったとき（質問・ブロック待ちでないとき）に続けてすること */
+  function afterEngine(res, done) {
     const g = S.game;
     const full = res.full;
     if (res.log) engineLog(res.log);
-    applyFull(full, full.pend === PD_BLK);
+    applyFull(full);
     S.cpu.busy = false;
+    S.cpu.ask = null;
+    if (S.pick?.kind === 'cpuAsk') S.pick = null;
     if (full.win >= 0 || full.pend === PD_OVER) {
       const loser = tSeat(1 - full.win);
-      lose(loser, loser === HUMAN ? (S.sides[HUMAN].zones.life.length ? '山札が0枚でカードを引けません' : 'ライフが0になりました') : 'ライフ・山札が尽きました');
+      lose(loser, S.sides[loser].zones.life.length ? '山札が0枚でカードを引けません' : 'ライフが0になりました');
+      S.cpu.after = null;
+      commitGame(); return;
+    }
+    if (full.pend === PD_ASK) {
+      // 効果の対象などを人間に聞く
+      S.cpu.ask = full.ask;
+      if (done) S.cpu.after = done;
+      const uids = [];
+      for (const c of full.ask.cands) {
+        if (c.f !== undefined) uids.push(S.cpu.map[c.side][c.f]);
+        else if (c.h !== undefined) { const h = S.sides[tSeat(c.side)].zones.hand[c.h]; if (h) uids.push(h.uid); }
+      }
+      S.pick = { kind: 'cpuAsk', seat: HUMAN, uids };
+      S.ctrl = HUMAN;
       commitGame(); return;
     }
     if (full.pend === PD_BLK) {
@@ -219,17 +243,134 @@
       commitGame(); return;
     }
     if (full.pend === PD_TURNEND) {
+      // CPU のターンが終わった
       g.battle = null;
       g.turnPlayer = HUMAN;
       g.turn++;
       g.phase = 'start';
       S.sides[CPU_SEAT].exDraw = 0;
+      S.cpu.after = null;
       afterChange();
-      commitGame();
+      commitGame(); return;
     }
+    const next = done || S.cpu.after;
+    S.cpu.after = null;
+    if (next) next();
+    afterChange();
+    commitGame();
+  }
+  /** CPU が考えている間に、準備に戻る・元に戻すなどで盤面が入れ替わったか */
+  function stale(g0) {
+    if (S.cpu && S.game === g0) return false;
+    if (S.cpu) { S.cpu.busy = false; S.cpu.ask = null; }
+    render();
+    return true;
+  }
+  async function engineCall(msg, done) {
+    const g0 = S.game;
+    S.cpu.busy = true; render();
+    try {
+      const res = await call(msg);
+      if (stale(g0)) return;
+      afterEngine(res, done);
+    } catch (err) { stopWith('CPUの処理でエラー：' + err.message); }
+  }
+  /** 人間の手番の操作をエンジンに渡す */
+  function humanOp(k, a, b, c, d, done) {
+    if (S.cpu.busy || S.cpu.ask) { toast('処理中です'); return true; }
+    const conv = toEngine(HUMAN);
+    if (conv.bad.length) { stopWith(`CPU対戦はウマ娘（UPD）のカードだけに対応しています（${conv.bad.slice(0, 3).join('、')}）`); return true; }
+    snapshot();
+    engineCall({ type: 'top', decks: decksForEngine(), data: conv.data, seed: seed(), k, a, b, c, d, lv: S.cpu.lv }, done);
+    return true;
+  }
+  const unitIndex = (seat, uid) => unitsOf(S.sides[seat]).findIndex((x) => x.st.uid === uid);
+
+  // ---------- 自分の手番の操作（app.js から呼ばれる） ----------
+  /** 手札のカードを使う。エンジンで処理したら true（app.js の playCard はそのあと何もしない） */
+  function interceptPlay(seat, uid, method) {
+    if (!humanTurn() || seat !== HUMAN || S.cpu.stopped) return false;
+    const side = S.sides[HUMAN];
+    const h = side.zones.hand.findIndex((c) => c.uid === uid);
+    const d = def(side.zones.hand[h]);
+    if (h < 0 || !d || !NUM[d.id]) return false;
+    const n = NUM[d.id];
+    if (d.typeCode === 'E') {
+      if (!ENGINE_EVENTS.has(n)) return false; // エンジンに無い効果は手動で
+      return humanOp(OP.ACT, 4, h, 0, 0);
+    }
+    if (method.startsWith('raid:')) {
+      const tUid = method.slice(5);
+      const loc = locate(HUMAN, tUid);
+      const bi = unitIndex(HUMAN, tUid);
+      if (!loc || bi < 0) return false;
+      let line = loc.line === 'front' ? FR : EN;
+      if (line === EN && side.front.length < LINE_MAX && confirm('レイドしたキャラをフロントLに移動しますか？')) line = FR;
+      return humanOp(OP.ACT, 2, h, bi, line);
+    }
+    let rep = 255;
+    if (method.startsWith('replace:')) { rep = unitIndex(HUMAN, method.slice(8)); if (rep < 0) return false; }
+    else if (side.energy.length >= LINE_MAX) return false;
+    return humanOp(OP.ACT, 1, h, rep, EN);
+  }
+  /** 場のカードのメニューに【起動メイン】を足す */
+  function extraStackItems(seat, uid) {
+    if (!humanTurn() || seat !== HUMAN || S.game.phase !== 'main' || S.game.battle || S.cpu.stopped) return [];
+    const loc = locate(HUMAN, uid);
+    const n = NUM[topCard(loc?.stack)?.id];
+    if (!n || !ENGINE_ACTIVATE.has(n)) return [];
+    return [{ label: '【起動メイン】を使う（効果は自動で処理）', cls: 'primary', fn: () => { const i = unitIndex(HUMAN, uid); if (i >= 0) humanOp(OP.ACT, 3, i, 0, 0); } }];
+  }
+  /** フェイズを進める（自分の手番）。エンジンで処理したら true */
+  function interceptNext() {
+    if (!humanTurn() || S.cpu.stopped) return false;
+    const g = S.game;
+    if (g.battle) return false;
+    const go = (ph) => () => { g.phase = ph; log(`${seatName(HUMAN)}：${PHASE_LABEL[ph]}フェイズ`, 'sys'); };
+    if (g.phase === 'move') {
+      // 移動フェイズで動かしたキャラの「移動した時」の効果
+      const start = S.cpu.moveStart?.turn === g.turn ? S.cpu.moveStart.lines : {};
+      let mask = 0;
+      unitsOf(S.sides[HUMAN]).forEach((x, i) => { if (start[x.st.uid] !== undefined && start[x.st.uid] !== x.line) mask |= 1 << i; });
+      if (!mask) return false;
+      return humanOp(OP.MOVED, mask, 0, 0, 0, go('main'));
+    }
+    if (g.phase === 'main') return humanOp(OP.MAINEND, 0, 0, 0, 0, go('attack'));
+    if (g.phase === 'attack') return humanOp(OP.ATKEND, 0, 0, 0, 0, go('end'));
+    if (g.phase === 'end') {
+      return humanOp(OP.TURNEND, 0, 0, 0, 0, () => {
+        log(`${seatName(HUMAN)}：場のキャラ・フィールドをアクティブにしました`);
+        g.turnPlayer = CPU_SEAT; g.turn++; g.phase = 'start'; g.battle = null;
+      });
+    }
+    return false;
+  }
+  /** 自分のアタック：「ブロック確認へ」でエンジンに渡す（アタック時の効果・CPU のブロック・バトル・トリガーまで） */
+  function humanAttack() {
+    const g = S.game, b = g.battle;
+    if (!humanTurn() || !b || b.aSeat !== HUMAN || S.cpu.stopped) return false;
+    const loc = locate(HUMAN, b.aUid);
+    const bi = unitIndex(HUMAN, b.aUid);
+    if (!loc || bi < 0) return false;
+    if (S.cpu.busy || S.cpu.ask) { toast('処理中です'); return true; }
+    // アタック宣言でレストにした分は、エンジンがもう一度やるので戻しておく
+    loc.stack.rest = false;
+    if (loc.stack.atk?.turn === g.turn) { loc.stack.atk.n--; if (!loc.stack.atk.n) loc.stack.atk = null; }
+    g.battle = null;
+    return humanOp(OP.ATK, bi, 0, 0, 0);
+  }
+
+  // ---------- CPU の手番 ----------
+  function runCpuTurn() {
+    const g = S.game;
+    const conv = toEngine(CPU_SEAT);
+    if (conv.bad.length) return stopWith(`CPU対戦はウマ娘（UPD）のカードだけに対応しています（${conv.bad.slice(0, 3).join('、')}）`);
+    snapshot();
+    S.sides[CPU_SEAT].lastStart = g.turn;
+    engineCall({ type: 'tturn', decks: decksForEngine(), data: conv.data, seed: seed(), lv: S.cpu.lv });
   }
   /** CPU のアタックに対して、人間がブロックを選んだ（uid が空ならブロックしない） */
-  async function humanBlock(uid) {
+  function humanBlock(uid) {
     const b = S.game.battle;
     if (!b || !b.cpu || S.cpu.busy) return;
     const units = S.cpu.map[eSeat(HUMAN)];
@@ -238,64 +379,42 @@
     if (k < 0) { toast('そのキャラではブロックできません'); return; }
     const loc = uid ? locate(HUMAN, uid) : null;
     log(uid ? `${seatName(HUMAN)}：${cardName(topCard(loc.stack))}でブロック` : `${seatName(HUMAN)}：ブロックしません`);
-    S.cpu.busy = true; render();
-    const g0 = S.game;
-    try { const res = await call({ type: 'tchoose', i: k }); if (stale(g0)) return; afterEngine(res); } catch (err) { stopWith('CPUの処理でエラー：' + err.message); }
+    S.game.battle = null;
+    engineCall({ type: 'tchoose', i: k });
   }
-
-  // ---------- 人間のアタックへの CPU のブロック ----------
-  async function cpuBlock() {
-    const g = S.game, b = g.battle;
-    const conv = toEngine(HUMAN);
-    if (conv.bad.length) return stopWith(`CPU対戦はウマ娘（UPD）のカードだけに対応しています（${conv.bad.slice(0, 3).join('、')}）`);
-    const bi = conv.units[eSeat(HUMAN)].indexOf(b.aUid);
-    if (bi < 0) return;
-    S.cpu.busy = true; render();
-    try {
-      const res = await call({ type: 'tblock', decks: decksForEngine(), data: conv.data, seed: Math.floor(Math.random() * 2 ** 31) + 1, b: bi, lv: S.cpu.lv });
-      if (stale(g)) return;
-      S.cpu.busy = false;
-      if (S.game.battle !== b || b.step !== 'block') { render(); return; }
-      // CPU のキャラの BP を、エンジンの計算（常時効果など）に合わせる
-      const P = res.full.p[eSeat(CPU_SEAT)];
-      conv.units[eSeat(CPU_SEAT)].forEach((u, i) => {
-        const loc = locate(CPU_SEAT, u); const f = P.f[i];
-        if (!loc || !f || !f.bp) return;
-        const base = (topDef(loc.stack)?.bp || 0) + (loc.stack.bpMod || 0);
-        const diff = f.bp - base;
-        if (diff !== (tmpOf(loc.stack)?.bp || 0)) loc.stack.tmp = { turn: g.turn, bp: diff, kws: tmpOf(loc.stack)?.kws || {} };
-      });
-      const blkUid = res.blk >= 0 ? conv.units[eSeat(CPU_SEAT)][res.blk] : null;
-      act(() => chooseBlock(CPU_SEAT, blkUid))();
-    } catch (err) { stopWith('CPUの処理でエラー：' + err.message); }
+  /** エンジンの質問に答える */
+  function answer(v) {
+    if (!S.cpu?.ask || S.cpu.busy) return;
+    const c = S.cpu.ask.cands.find((x) => x.v === v);
+    if (!c) return;
+    engineCall({ type: 'tanswer', v });
   }
-
-  // ---------- CPU のトリガー（自分のアタックで CPU のライフが減ったとき） ----------
-  function trigChoice() {
-    const side = S.sides[CPU_SEAT];
-    const c = side.zones.reveal.find((x) => x.uid === side.trig.uid);
-    const d = def(c);
-    if (!d) return 'none';
-    const opp = S.sides[HUMAN];
-    const best = (arr, f) => arr.slice().sort((x, y) => f(y) - f(x))[0];
-    const mine = [...side.front, ...side.energy].filter((st) => topDef(st)?.typeCode === 'C');
-    switch (d.trigger) {
-      case 'get': return 'hand';
-      case 'drw': return 'draw';
-      case 'act': { const t = best(side.front.length ? side.front : mine, (st) => (st.rest ? 10000 : 0) + stackBP(st)); return t ? 'act:' + t.uid : 'none'; }
-      case 'raid': { const t = energyOk(CPU_SEAT, d) ? best(raidTargets(CPU_SEAT, d), (st) => (side.front.includes(st) ? 1 : 0)) : null; return t ? 'raid:' + t.uid : 'hand'; }
-      case 'sp': { const t = best(opp.front, (st) => stackBP(st) + (topDef(st)?.need || 0) * 100); return t ? 'sp:' + t.uid : 'none'; }
-      case 'col':
-        if (d.color === 'Y') { const t = best(opp.front.filter((st) => !st.rest), stackBP) || best(opp.front, stackBP); return t ? 'colY:' + t.uid : 'none'; }
-        if (d.color === 'B') { const t = best(opp.front.filter((x) => stackBP(x) <= 3500), (st) => stackBP(st) + (topDef(st)?.need || 0) * 100); return t ? 'colB:' + t.uid : 'none'; }
-        if (d.color === 'G') {
-          const h = best(side.zones.hand.filter((x) => { const hd = def(x); return hd && hd.typeCode === 'C' && hd.color === 'G' && hd.need <= 2 && hd.ap === 1; }), (x) => def(x).bp);
-          return h && (side.energy.length < LINE_MAX || side.front.length < LINE_MAX) ? 'colG:' + h.uid : 'none';
-        }
-        return 'none';
-      case 'fin': return side.zones.life.length ? 'none' : 'fin';
-      default: return 'none';
-    }
+  function answerUid(uid) {
+    const a = S.cpu?.ask;
+    if (!a) return false;
+    const c = a.cands.find((x) => (x.f !== undefined && S.cpu.map[x.side][x.f] === uid) ||
+      (x.h !== undefined && S.sides[tSeat(x.side)].zones.hand[x.h]?.uid === uid));
+    if (!c) return false;
+    answer(c.v);
+    return true;
+  }
+  /** 質問の表示（app.js の中央のバーに出す） */
+  function askHTML() {
+    const a = S.cpu?.ask;
+    if (!a) return '';
+    const look = a.look?.length ? `<div class="ask-look">${a.look.map((n, i) => {
+      const c = a.cands.find((x) => x.v === i && x.card === n);
+      const d = UPD[n - 1];
+      return `<div class="hcard ${c ? 'pickable' : 'dim'}" ${c ? `data-a="cpuans" data-v="${c.v}"` : ''}>${cardFace({ uid: 'look' + i, id: d.id })}</div>`;
+    }).join('')}</div>` : '';
+    const minor = (c) => c.v < 0 || ((a.kind === K.YESNO || a.kind === K.NUM) && !c.v);
+    const btns = a.cands.map((c) => `<button data-a="cpuans" data-v="${c.v}" class="${minor(c) ? '' : 'primary'}">${esc(c.label)}</button>`).join('');
+    const hint = a.kind === K.OWNF || a.kind === K.OPPF || a.kind === K.HAND ? '<small class="muted">（光っているカードをクリックしても選べます）</small>' : '';
+    // 質問の直前に起きたこと（アタックが通った・ライフからトリガーが出た など）
+    const name = (x) => seatName(x === '先攻' ? S.game.first : other(S.game.first));
+    const ctx = (a.ctx || '').split('\n').map(cleanLine).filter((l) => l && !/^---/.test(l)).slice(-4)
+      .map((l) => `<div>${esc(l.trim().replace(/先攻|後攻/g, name))}</div>`).join('');
+    return `<div class="prompt big ask">${ctx ? `<div class="ask-ctx">${ctx}</div>` : ''}<div>${esc(a.title)} ${hint}</div>${look}<div class="ask-btns">${btns}</div></div>`;
   }
 
   // ---------- CPU の準備（シャッフル・引き直し・ライフ） ----------
@@ -318,7 +437,7 @@
     timer = setTimeout(step, 250);
   }
   function step() {
-    if (!cpuOn() || !ready || S.cpu.busy || S.cpu.stopped) return;
+    if (!cpuOn() || !ready || S.cpu.busy || S.cpu.stopped || S.cpu.ask) return;
     const g = S.game;
     const side = S.sides[CPU_SEAT];
     if (!g.started) {
@@ -327,27 +446,17 @@
       return;
     }
     if (g.winner !== null) return;
-    if (side.trig) { act(() => resolveTrigger(CPU_SEAT, trigChoice()))(); return; }
-    if (S.pick && S.pick.seat === CPU_SEAT && S.pick.kind === 'raidMove') {
-      act(() => { const p = S.pick; S.pick = null; if (S.sides[CPU_SEAT].front.length < LINE_MAX && moveStack(p.seat, p.uid, 'front')) log(`${seatName(CPU_SEAT)}：レイドしたキャラをフロントLへ移動`); })();
-      return;
+    // 自分の移動フェイズの始まりの位置を覚えておく（「移動した時」の効果のため）
+    if (g.turnPlayer === HUMAN && g.phase === 'move' && S.cpu.moveStart?.turn !== g.turn) {
+      const lines = {};
+      unitsOf(S.sides[HUMAN]).forEach((x) => { lines[x.st.uid] = x.line; });
+      S.cpu.moveStart = { turn: g.turn, lines };
     }
-    const b = g.battle;
-    if (b && !b.cpu && b.aSeat === HUMAN) {
-      if (b.step === 'block') { cpuBlock(); return; }
-      if (b.step === 'resolve') { act(resolveBattle)(); return; }
-    }
-    if (!b && g.turnPlayer === CPU_SEAT && g.phase === 'start' && side.lastStart !== g.turn) { runCpuTurn(); }
-  }
-  /** CPU が考えている間に、準備に戻る・元に戻すなどで盤面が入れ替わったか */
-  function stale(g0) {
-    if (S.cpu && S.game === g0) return false;
-    if (S.cpu) S.cpu.busy = false;
-    render();
-    return true;
+    if (!g.battle && g.turnPlayer === CPU_SEAT && g.phase === 'start' && side.lastStart !== g.turn) runCpuTurn();
   }
   function stopWith(msg) {
-    if (S.cpu) { S.cpu.busy = false; S.cpu.stopped = true; }
+    if (S.cpu) { S.cpu.busy = false; S.cpu.stopped = true; S.cpu.ask = null; }
+    if (S.pick?.kind === 'cpuAsk') S.pick = null;
     toast(msg); log(msg, 'sys'); render();
   }
 
@@ -365,10 +474,11 @@
       <div class="frow"><label>CPUのデッキ</label><select id="tc-deck">${decks.map((d) => `<option value="${d.key}" ${d.key === cur ? 'selected' : ''}>${esc(d.name)}${d.saved ? '（保存したデッキ）' : ''}</option>`).join('')}</select></div>
       <div class="frow"><label>CPUの強さ</label><select id="tc-lv">${LV.map((l) => `<option value="${l.v}" ${l.v === lv ? 'selected' : ''}>${l.name}（${esc(l.desc)}）</option>`).join('')}</select></div>
       <ul class="tc-notes">
-        <li>自分の手番は、ふだんの対戦テーブルと同じです。カードの効果は自分で処理してください（CPUのカードを動かす効果も、CPUの場のカードをクリックして操作できます）</li>
-        <li>自分がアタックすると、CPUがブロックするかを決め、バトルの解決まで自動で進みます。CPUのライフから出たトリガーもCPUが処理します</li>
-        <li>CPUの手番は自動で進み、ログに流れが出ます。CPUがアタックしてきたら、いつものブロックのボタンで選びます。CPUの手番中のあなたのトリガーは、自動で処理されます</li>
-        <li>CPUのカード効果は自動です。あなたが手動で処理した効果のうち、BP修正（このターン中）とレスト・アクティブはCPUに伝わります。「次のターン中」などの長く続く効果は伝わりません</li>
+        <li>操作はふだんの対戦テーブルと同じです。カードの効果（登場時・退場時・アタック時・移動した時・トリガー・イベント・起動メイン）は自動で処理され、<b>対象などを選ぶところだけ</b>質問が出ます（光っているカードをクリックするか、ボタンで選びます）</li>
+        <li>【起動メイン】は、場のカードをクリックしたメニューの「【起動メイン】を使う」から使います</li>
+        <li>自分がアタックして「ブロック確認へ」を押すと、CPUのブロック・バトル・トリガーまで自動で進みます</li>
+        <li>CPUの手番は自動で進み、ログに流れが出ます。CPUがアタックしてきたら、いつものブロックのボタンで選びます</li>
+        <li>一部のイベント（自動にしていないもの）は、今までどおり手動で処理してください。手動で動かした内容（移動・BP修正・レスト／アクティブなど）も、次の自動処理に伝わります</li>
         <li>使えるのは UPD のカードだけです（あなたのデッキも UPD の50枚）</li>
       </ul>
       <div class="btns"><button class="primary" id="tc-start">${S.cpu ? '設定を変えて準備からやり直す' : 'CPU対戦を始める'}</button>
@@ -392,7 +502,7 @@
   }
   function begin(deck, lv) {
     act(() => {
-      S.cpu = { seat: CPU_SEAT, lv, deck, busy: false, stopped: false, map: [[], []] };
+      S.cpu = { seat: CPU_SEAT, lv, deck, busy: false, stopped: false, map: [[], []], ask: null, after: null, moveStart: null };
       for (const s of [0, 1]) resetSide(S.sides[s]);
       S.game = newGame(); S.pick = null;
       S.sides[CPU_SEAT].name = `CPU（${LV[lv].name}）`;
@@ -407,14 +517,16 @@
       S.cpu = null;
       S.sides[CPU_SEAT].name = 'P2';
       S.opts.autoSwitch = true;
+      if (S.pick?.kind === 'cpuAsk') S.pick = null;
       log('CPU対戦をやめました', 'sys');
     })();
   }
 
   window.CPU = {
-    isCpu, openSetup, humanBlock,
+    isCpu, openSetup, humanBlock, interceptPlay, interceptNext, humanAttack, extraStackItems, answer, answerUid, askHTML,
     afterRender() { if (cpuOn()) { startWorker(); tick(); } },
     busy: () => !!S.cpu?.busy,
+    asking: () => !!S.cpu?.ask,
     label: () => (S.cpu ? `CPU対戦中（${LV[S.cpu.lv].name}）` : 'CPU対戦'),
   };
   S.cpu = null;
