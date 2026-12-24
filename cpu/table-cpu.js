@@ -93,6 +93,12 @@
   const num = (c) => NUM[c?.id] || 0;
   const unitsOf = (side) => [...side.front.map((st) => ({ st, line: FR })), ...side.energy.map((st) => ({ st, line: EN }))];
 
+  /** エンジンに戻す「このターンのBP増減」。エンジンから来た値（常時効果を含む）は差し引き、手で足した分だけを足す */
+  function engTb(st) {
+    const t = tmpOf(st); if (!t) return 0;
+    if (t.ebp === undefined) return t.bp || 0;
+    return (t.etb || 0) + ((t.bp || 0) - t.ebp);
+  }
   /** テーブルの盤面を整数の並びにする（sim.cpp の importState と同じ並び） */
   function toEngine(curSeat) {
     const g = S.game;
@@ -109,7 +115,7 @@
       for (const { st, line } of us) {
         const top = topCard(st), under = st.cards.length >= 2 ? st.cards[st.cards.length - 2] : null;
         if (!num(top)) bad.push(cardName(top));
-        a.push(num(top), under ? num(under) : 0, line, st.rest ? 0 : 1, st.freeze ? 1 : 0, tmpOf(st)?.bp || 0,
+        a.push(num(top), under ? num(under) : 0, line, st.rest ? 0 : 1, st.freeze ? 1 : 0, engTb(st),
           st.blk?.turn === g.turn ? st.blk.n : 0, st.atk?.turn === g.turn ? st.atk.n : 0);
         units[e].push(st.uid);
       }
@@ -158,8 +164,18 @@
         }
         st.rest = !u.act;
         st.freeze = !!u.stun;
-        const kws = tmpOf(st)?.kws || {};
-        st.tmp = u.tb || Object.keys(kws).length ? { turn: g.turn, bp: u.tb, kws } : null;
+        // BP・キーワードはエンジンの計算結果（常時効果・このターンの増減・付与されたインパクトなどを含む）をそのまま映す
+        const d = topDef(st);
+        const kws = {};
+        const baseImp = d?.kws?.imp || 0;
+        if (u.imp && u.imp !== baseImp) kws.imp = u.imp;
+        if (u.noimp && !d?.kws?.noimp) kws.noimp = true;
+        if (u.dmg && !d?.kws?.dmg) kws.dmg = u.dmg;
+        if (u.dbl && !d?.kws?.atk2) kws.atk2 = true;
+        if (u.snipe && !d?.kws?.snipe) kws.snipe = true;
+        st.bpMod = 0; st.kws = {};
+        const dbp = d && u.bp !== undefined ? u.bp - d.bp : u.tb;
+        st.tmp = dbp || Object.keys(kws).length ? { turn: full.next ? g.turn + 1 : g.turn, bp: dbp, kws, etb: u.tb, ebp: dbp } : null;
         (u.line === FR ? front : energy).push(st);
         map[e][i] = st.uid;
       });
@@ -309,9 +325,13 @@
       return humanOp(OP.ACT, 2, h, bi, line);
     }
     let rep = 255;
-    if (method.startsWith('replace:')) { rep = unitIndex(HUMAN, method.slice(8)); if (rep < 0) return false; }
-    else if (side.energy.length >= LINE_MAX) return false;
-    return humanOp(OP.ACT, 1, h, rep, EN);
+    let line = method === 'front' ? FR : EN;
+    if (method.startsWith('replace:')) {
+      const t = locate(HUMAN, method.slice(8));
+      rep = unitIndex(HUMAN, method.slice(8)); if (rep < 0 || !t) return false;
+      line = t.line === 'front' ? FR : EN;
+    } else if (side[line === FR ? 'front' : 'energy'].length >= LINE_MAX) return false;
+    return humanOp(OP.ACT, 1, h, rep, line);
   }
   /** 場のカードのメニューに【起動メイン】を足す */
   function extraStackItems(seat, uid) {
