@@ -80,9 +80,19 @@ function stackBP(st) {
   const d = topDef(st); if (!d) return 0;
   return d.bp + (st.bpMod || 0) + (tmpOf(st)?.bp || 0);
 }
+const KW_NAME = { step: 'ステップ', noimp: 'インパクト無効', imp: 'インパクト', dmg: 'ダメージ', snipe: '狙い撃ち', atk2: '2回アタック', blk2: '2回ブロック' };
+/** レイドしているか（下にレイド元が重なっているか） */
+const isRaided = (st) => st.cards.length > 1;
+/** レイドを持つキャラで、そのキーワードが【レイド】より下（レイド枠内）にあるか。枠内はレイドしている時だけ有効 */
+function inRaidBox(d, key) {
+  if (!d?.kws?.raid || key === 'raid') return false;
+  const t = d.effect || '';
+  const i = t.indexOf('【レイド】');
+  return !(i > 0 ? t.slice(0, i) : '').includes('【' + (KW_NAME[key] || key));
+}
 function stackKw(st, key) {
   const d = topDef(st);
-  const base = d?.kws?.[key];
+  const base = inRaidBox(d, key) && !isRaided(st) ? undefined : d?.kws?.[key];
   const t = tmpOf(st)?.kws?.[key];
   const p = st.kws?.[key];
   if (key === 'imp' || key === 'dmg') {
@@ -1186,6 +1196,7 @@ function cardDetailHTML(d) {
     ${d.attr ? `<br>特徴：${esc(d.attr)}` : ''}
     ${d.trigger ? `<br>トリガー：<b>${esc(d.triggerName)}</b> ${esc(d.triggerText)}` : ''}</div>
     ${d.effect ? `<div class="peff">${esc(d.effect).replace(/\n/g, '<br>')}</div>` : ''}
+    ${d.kws.raid ? '<div class="muted small">※【レイド】の行から下（レイド枠内）のテキストは、レイドしている時だけ有効です。枠外のテキストは常に有効です。</div>' : ''}
     <div class="plink"><a href="https://www.unionarena-tcg.com/jp/cardlist/detail.php?card_no=${encodeURIComponent(d.no)}" target="_blank" rel="noopener">公式カードリストで画像を見る ↗</a></div>`;
 }
 
